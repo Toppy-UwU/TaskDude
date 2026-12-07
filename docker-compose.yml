@@ -1,0 +1,25 @@
+services:
+  taskdude:
+    build: .
+    image: taskdude:1.0.0
+    container_name: taskdude
+    restart: unless-stopped
+    # Bind to localhost only. Change to "<LAN-IP>:8080:8080" if you need it from other machines,
+    # or better: put it behind a reverse proxy with TLS (see README).
+    ports:
+      - "127.0.0.1:8080:8080"
+    env_file: .env
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes:
+      - taskdude-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  taskdude-data:

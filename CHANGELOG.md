@@ -1,0 +1,37 @@
+# Changelog
+
+All notable changes to this project are documented here.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
+
+## [1.0.0] - 2026-12-08
+
+First public release under the MIT License.
+
+### Features
+- **Hierarchy**: Site (customer) → Project (with project number) → Task → Subtask; notes on every level.
+- **Dashboard**: Simple mode (On me / Waiting on others per project) or Detailed mode (every status); workload by site;
+  drag to reorder sites; minimize a site to a compact `project | on me | waiting` list.
+- **Summaries** on every site and project page.
+- **Kanban board** per project: drag & drop between status columns and within a column, Grid (wrapping) or Row layout,
+  column picker, per-column quick add, inline subtask dropdown on cards; List view as an alternative.
+- **Customization (Settings)**: statuses (add, rename, recolour, reorder, delete with task move, group,
+  board/dashboard visibility), checklist templates, default project view, board layout, dashboard detail,
+  "due soon" window, theme (System / Light / Dark) and 6 accent colours.
+- **Notes**: markdown, code blocks, image attachments (paste, drag & drop, or file picker) with a lightbox viewer.
+- **Views**: Today, Due soon, Waiting on others, Overdue; search across tasks, subtasks, tags, project numbers and notes.
+- **Export**: project to Markdown; full JSON backup.
+- **Offline demo**: `demo/build_demo.py` builds a single-file demo that runs the real UI against an in-browser mock API.
+
+### Security
+- Single-password login with constant-time comparison, per-IP lockout, HttpOnly + SameSite=Strict session cookie.
+- CSRF protection via a required custom header; strict Content-Security-Policy (no inline script or style attributes).
+- Parameterized SQL with allow-listed fields; all user content HTML-escaped.
+- Image uploads: type detected from file bytes (PNG, JPEG, GIF, WEBP only; SVG refused), size cap, random file names,
+  sandboxed CSP on file responses, authentication required, unreferenced files cleaned up automatically.
+- Container: non-root user, read-only root filesystem, all capabilities dropped, `no-new-privileges`, localhost-only port.
+
+### Known limitations
+- Single user; no MFA, audit log, or encryption at rest.
+- Sessions are in memory (a restart logs you out).
+- The JSON backup does not include image files; back up the `/data` volume.
+- Behind a reverse proxy or Cloudflare Tunnel, the login lockout sees the proxy's IP, not the visitor's (see `SECURITY.md`).

@@ -1,0 +1,1046 @@
+'use strict';
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Podch and TaskDude contributors
+/* TaskDude UI - vanilla JS, no build step. All user data goes through esc() before hitting innerHTML. */
+
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// Fallback only; the real list comes from the server (/api/tree -> statuses) so it lives in ONE place.
+// Statuses are customizable (Settings page) and come from the server: {key,label,color,grp,on_board,on_dashboard}
+let STATUS_META = [];
+const stMeta = (k) => STATUS_META.find((x) => x.key === k) || { key: k, label: k, color: '#8b96a3', grp: 'me' };
+const statusOpts = () => STATUS_META.map((x) => [x.key, x.label]);
+const isClosed = (st) => stMeta(st).grp === 'closed';
+const stLabel = (st) => stMeta(st).label;
+const GROUPS = [['me', 'On me (my workload)'], ['other', 'Waiting on others'], ['closed', 'Closed (finished)']];
+// colours are user data -> applied via CSSOM (CSP blocks inline style attributes)
+function paint(root = document) {
+  root.querySelectorAll('[data-st]').forEach((el) => el.style.setProperty('--st', stMeta(el.dataset.st).color));
+}
+const PRIOS = [['crit', 'Critical'], ['high', 'High'], ['med', 'Medium'], ['low', 'Low']];
+const PSTAT = [['active', 'Active'], ['on_hold', 'On hold'], ['done', 'Done']];
+const VIEWS = {
+  today: ['Today', 'In progress, or due today / earlier', '◉'],
+  week: ['This week', 'Due in the next 7 days', '◷'],
+  attention: ['Waiting on others', 'Tasks in a "waiting on others" status (Pending, Blocked...)', '⚠'],
+  overdue: ['Overdue', 'Past the due date', '⏰'],
+};
+
+const S = { tree: null, route: {}, openSubNotes: new Set(), showDone: false, collapsed: new Set() };
+try { S.collapsed = new Set(JSON.parse(localStorage.getItem('td_collapsed') || '[]')); } catch (_) { /* storage blocked */ }
+S.expanded = new Set();
+try { S.expanded = new Set(JSON.parse(localStorage.getItem('td_expanded') || '[]')); } catch (_) { /* storage blocked */ }
+const saveExpanded = () => { try { localStorage.setItem('td_expanded', JSON.stringify([...S.expanded].slice(-500))); } catch (_) { /* ignore */ } };
+const saveCollapsed = () => { try { localStorage.setItem('td_collapsed', JSON.stringify([...S.collapsed])); } catch (_) { /* ignore */ } };
+
+/* ------------------------------------------------------------------ API */
+async function api(method, path, body) {
+  if (window.TD_MOCK) return window.TD_MOCK(method, path, body);
+  const r = await fetch('/api' + path, {
+    method, credentials: 'same-origin',
+    headers: { 'content-type': 'application/json', 'x-taskdude': '1' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (r.status === 401 && path !== '/login') { showLogin(); throw new Error('login required'); }
+  const ct = r.headers.get('content-type') || '';
+  const data = ct.includes('json') ? await r.json() : await r.text();
+  if (!r.ok) {
+    const msg = data && data.detail ? (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail)) : r.statusText;
+    toast(msg, true);
+    throw new Error(msg);
+  }
+  return data;
+}
+
+/* ------------------------------------------------------------------ helpers */
+const todayISO = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+const fmtTs = (ts) => { const d = new Date(String(ts).replace(' ', 'T') + 'Z'); return isNaN(d) ? esc(ts) : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }); };
+const fmtDate = (s) => { if (!s) return ''; const d = new Date(s + 'T00:00:00'); return d.toLocaleDateString([], { day: 'numeric', month: 'short' }); };
+const opts = (list, cur) => list.map(([v, l]) => `<option value="${v}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`).join('');
+const tagList = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean);
+const slug = (s) => String(s).replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 60) || 'export';
+
+const fileUrl = (id) => (window.TD_FILE_URL ? window.TD_FILE_URL(id) : `/api/files/${id}`);
+const IMG_RE = /!\[([^\]\n]*)\]\(att:(\d+)\)/g;
+
+function md(src) {
+  // tiny safe markdown: ```code blocks```, `inline`, **bold**, newlines. Escape first, then format.
+  return String(src).split('```').map((part, i) => {
+    if (i % 2) return `<pre><code>${esc(part.replace(/^[\w-]*\n/, '').replace(/\n$/, ''))}</code></pre>`;
+    return esc(i ? part.replace(/^\n/, '') : part)
+      .replace(IMG_RE, (_, alt, id) => `<button type="button" class="att" data-act="view-img" data-src="${esc(fileUrl(id))}" data-name="${alt}" title="Open image"><img src="${esc(fileUrl(id))}" alt="${alt}" loading="lazy"></button>`)
+      .replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>');
+  }).join('');
+}
+
+function dueChip(due, status) {
+  if (!due) return '';
+  const t = todayISO();
+  const cls = isClosed(status) ? '' : due < t ? 'overdue' : due === t ? 'today' : '';
+  const label = due === t ? 'Today' : fmtDate(due);
+  return `<span class="due ${cls}" title="Due ${esc(due)}">${esc(label)}</span>`;
+}
+
+function toast(msg, isErr) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.className = 'show' + (isErr ? ' err' : '');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { el.className = ''; }, 2600);
+}
+
+async function download(path, filename, type) {
+  const data = await api('GET', path);
+  const text = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
+  if (MEM) { showText(filename, text); return; } // demo viewer blocks downloads
+  const blob = new Blob([typeof data === 'string' ? data : JSON.stringify(data, null, 2)], { type });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+}
+
+/* ------------------------------------------------------------------ routing */
+// Demo build (TD_MOCK) keeps the route in memory: sandboxed viewers don't like #/paths in the URL.
+const MEM = !!window.TD_MOCK;
+let memHash = '#/dashboard';
+const getHash = () => (MEM ? memHash : location.hash);
+function setHash(h) { if (MEM) { memHash = h; render(); } else location.hash = h; }
+
+function parseHash() {
+  const [path, qs] = getHash().replace(/^#\/?/, '').split('?');
+  const p = path.split('/').filter(Boolean);
+  const r = { page: p[0] || 'dashboard', id: null, task: null, q: '' };
+  let i = 1;
+  if (p[i] && p[i] !== 'task') { r.id = +p[i]; i++; }
+  if (p[i] === 'task') r.task = +p[i + 1];
+  if (qs) r.q = new URLSearchParams(qs).get('q') || '';
+  return r;
+}
+const baseHash = (r = S.route) => '#/' + [r.page, r.id].filter((x) => x != null).join('/') + (r.q ? '?q=' + encodeURIComponent(r.q) : '');
+const openTask = (id) => { setHash(baseHash().split('?')[0] + '/task/' + id + (S.route.q ? '?q=' + encodeURIComponent(S.route.q) : '')); };
+const closeDrawer = () => { setHash(baseHash()); };
+
+/* ------------------------------------------------------------------ render */
+async function loadTree() {
+  S.tree = await api('GET', '/tree');
+  if (S.tree.statuses) STATUS_META = S.tree.statuses;
+  const cfg = S.tree.settings || {};
+  const vEl = $('#app-version'); if (vEl && S.tree.version) vEl.textContent = 'v' + S.tree.version;
+  if (window.TD_applyTheme) window.TD_applyTheme(cfg.theme || 'system', cfg.accent || 'teal');
+  updateThemeIcon();
+}
+
+const ACCENTS = [['teal', 'Teal'], ['blue', 'Blue'], ['purple', 'Purple'], ['pink', 'Pink'], ['orange', 'Orange'], ['green', 'Green']];
+function updateThemeIcon() {
+  const b = $('.theme-toggle'); if (!b) return;
+  const dark = document.documentElement.dataset.theme === 'dark';
+  b.textContent = dark ? '☀' : '☾';
+  b.title = dark ? 'Switch to light theme' : 'Switch to dark theme';
+}
+
+function renderSidebar() {
+  const sl = $('#settings-link'); if (sl) sl.classList.toggle('active', S.route.page === 'settings');
+  const c = S.tree.counts || {};
+  VIEWS.week[0] = `Due in ${(S.tree.settings || {}).due_soon_days || 7} days`;
+  VIEWS.week[1] = 'Open tasks due soon';
+  $('#views').innerHTML = `<a class="nav ${S.route.page === 'dashboard' ? 'active' : ''}" href="#/dashboard"><span class="ico">▦</span>Dashboard</a>` + Object.entries(VIEWS).map(([k, [label, , ico]]) =>
+    `<a class="nav ${S.route.page === k ? 'active' : ''}" href="#/${k}"><span class="ico">${ico}</span>${label}<span class="count ${k === 'overdue' && c[k] ? 'red' : ''}">${c[k] || 0}</span></a>`).join('');
+  $('#tree').innerHTML = S.tree.sites.map((s) => {
+    const col = S.collapsed.has(s.id);
+    const activeSite = S.route.page === 'site' && S.route.id === s.id;
+    return `<div class="site">
+      <div class="site-row ${activeSite ? 'active' : ''}">
+        <button class="caret" data-act="toggle-site" data-id="${s.id}">${col ? '▸' : '▾'}</button>
+        <a href="#/site/${s.id}" class="site-name">${esc(s.name)}</a>
+      </div>
+      ${col ? '' : s.projects.map((p) => `<a class="proj ${S.route.page === 'project' && S.route.id === p.id ? 'active' : ''} ${p.status === 'done' ? 'pdone' : ''}" href="#/project/${p.id}" title="${esc(p.project_no ? p.project_no + ' · ' : '')}${esc(p.name)}">
+          <span class="pname">${esc(p.name)}</span>
+          ${p.task_stuck ? `<span class="stuck" title="${p.task_stuck} waiting/blocked">⚠${p.task_stuck}</span>` : ''}
+          <span class="pcount">${p.task_done}/${p.task_total}</span></a>`).join('')}
+    </div>`;
+  }).join('') || '<div class="empty sb">No sites yet. Hit + to add one.</div>';
+}
+
+function statusSelect(id, st) {
+  return `<select class="status-sel" data-st="${esc(st)}" data-change="task-status" data-id="${id}" aria-label="Status">${opts(statusOpts(), st)}</select>`;
+}
+
+/* inline subtask dropdown (board cards + list rows on the project page; t.subtasks comes with /projects/:id) */
+function subToggle(t) {
+  if (!t.subtasks) return t.sub_total ? `<span class="meta" title="Subtasks">☑ ${t.sub_done}/${t.sub_total}</span>` : '';
+  const open = S.expanded.has(t.id);
+  return `<button class="sub-toggle ${t.sub_total ? '' : 'empty'} ${open ? 'open' : ''}" data-act="toggle-subs" data-id="${t.id}"
+    aria-expanded="${open}" title="${open ? 'Hide' : 'Show'} subtasks"><span class="caret">${open ? '▾' : '▸'}</span>☑ ${t.sub_total ? `${t.sub_done}/${t.sub_total}` : 'add'}</button>`;
+}
+
+function subsInline(t) {
+  if (!t.subtasks || !S.expanded.has(t.id)) return '';
+  return `<div class="subs-inline" data-noopen>
+    ${t.subtasks.map((st) => `<label class="si ${st.done ? 'done' : ''}"><input type="checkbox" ${st.done ? 'checked' : ''} data-change="sub-done" data-id="${st.id}"><span>${esc(st.title)}</span></label>`).join('')}
+    <input class="si-add" data-enter="card-add-sub" data-task="${t.id}" placeholder="+ Add subtask, Enter" maxlength="300" autocomplete="off">
+  </div>`;
+}
+
+function taskRow(t, showWhere) {
+  const tags = tagList(t.tags).map((x) => `<span class="tag">${esc(x)}</span>`).join('');
+  return `<div class="trow s-${t.status} ${isClosed(t.status) ? 'closed' : ''} ${S.route.task === t.id ? 'sel' : ''}" data-act="open-task" data-id="${t.id}">
+    ${statusSelect(t.id, t.status)}
+    <span class="prio p-${t.priority}" title="Priority: ${t.priority}"></span>
+    <div class="ttitle"><div class="tt">${esc(t.title)}</div>${showWhere ? `<div class="where">${esc(t.site_name)} › ${esc(t.project_name)}${t.project_no ? ` <span class="pno">${esc(t.project_no)}</span>` : ''}</div>` : ''}</div>
+    <div class="tmeta">${tags}
+      ${subToggle(t)}
+      ${t.note_count ? `<span class="meta" title="Notes">✎ ${t.note_count}</span>` : ''}
+      ${dueChip(t.due_date, t.status)}</div>
+  </div>${t.subtasks && S.expanded.has(t.id) ? `<div class="row-subs">${subsInline(t)}</div>` : ''}`;
+}
+
+function notesBlock(notes, key, id, compact) {
+  const list = notes.map((n) => `<div class="note">
+      <div class="note-h"><span>${fmtTs(n.created_at)}</span><button class="icon sm" data-act="del-note" data-id="${n.id}" title="Delete note">×</button></div>
+      <div class="note-b">${md(n.body)}</div></div>`).join('');
+  return `<div class="notes ${compact ? 'compact' : ''}">
+    <div class="note-add">
+      <textarea rows="${compact ? 2 : 3}" data-ctrl-enter="add-note" data-owner="${key}:${id}" placeholder="Add a note... paste or drop screenshots here. **bold**, \`code\`, \`\`\`blocks\`\`\`  (Ctrl+Enter)"></textarea>
+      <div class="note-previews"></div>
+      <div class="note-btns">
+        <label class="btn sm ghost attach" title="Attach image (PNG, JPEG, GIF, WEBP, max 10 MB). You can also paste or drag it into the box.">📎 Image
+          <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden data-change="attach-file"></label>
+        <button class="btn sm" data-act="add-note" data-owner="${key}:${id}">Add note</button></div>
+    </div>
+    ${list || (compact ? '' : '<div class="empty">No notes yet.</div>')}
+  </div>`;
+}
+
+function progress(done, total) {
+  // <progress> instead of style="width:x%" because CSP blocks inline styles
+  return `<progress class="prog" max="${total || 1}" value="${done}" title="${done}/${total} done"></progress><span class="prog-l">${done}/${total}</span>`;
+}
+
+async function renderView(name) {
+  const [label, sub] = VIEWS[name];
+  const d = await api('GET', `/views/${name}`);
+  $('#main').innerHTML = `
+    <header class="page-h"><div><h1>${label}</h1><div class="sub">${sub}</div></div></header>
+    <div class="tlist">${d.tasks.map((t) => taskRow(t, true)).join('') || `<div class="empty big">Nothing here. ${name === 'overdue' ? 'Clean. 🧹' : 'Enjoy it while it lasts.'}</div>`}</div>`;
+}
+
+async function renderSearch(q) {
+  $('#search').value = q;
+  const d = await api('GET', `/search?q=${encodeURIComponent(q)}`);
+  $('#main').innerHTML = `
+    <header class="page-h"><div><h1>Search</h1><div class="sub">“${esc(q)}”: ${d.tasks.length} tasks, ${d.notes.length} notes</div></div></header>
+    <h2>Tasks</h2><div class="tlist">${d.tasks.map((t) => taskRow(t, true)).join('') || '<div class="empty">No tasks.</div>'}</div>
+    <h2>Notes</h2><div class="search-notes">${d.notes.map((n) => {
+      const link = n.any_task_id ? `data-act="open-task" data-id="${n.any_task_id}"` : '';
+      const href = n.site_id ? `#/site/${n.site_id}` : n.project_id ? `#/project/${n.project_id}` : null;
+      const inner = `<div class="note-h"><span>${fmtTs(n.created_at)}</span></div><div class="note-b">${md(n.body)}</div>`;
+      return href ? `<a class="note clickable" href="${href}">${inner}</a>` : `<div class="note clickable" ${link}>${inner}</div>`;
+    }).join('') || '<div class="empty">No notes.</div>'}</div>`;
+}
+
+/* ------------------------------------------------------------------ dashboard */
+// Every status from STATUS_META gets a count; Overdue is extra (open tasks past due, already inside the status counts).
+function statusBar(by, keys) {
+  const total = keys.reduce((a, k) => a + (by[k] || 0), 0);
+  if (!total) return '<div class="sbar empty"></div>';
+  return `<div class="sbar">${keys.filter((k) => by[k]).map((k) =>
+    `<i class="seg" data-st="${esc(k)}" data-w="${(by[k] / total) * 100}" title="${esc(stLabel(k))}: ${by[k]}"></i>`).join('')}</div>`;
+}
+
+function statusGrid(o) {
+  return `<div class="sgrid">${STATUS_META.filter((x) => x.on_dashboard).map((x) => {
+    const n = o.by_status[x.key] || 0;
+    return `<div class="c ${n ? '' : 'zero'}" data-st="${esc(x.key)}"><b>${n}</b><span>${esc(x.label)}</span></div>`;
+  }).join('')}<div class="c c-over ${o.overdue ? '' : 'zero'}"><b>${o.overdue}</b><span>Overdue</span></div></div>`;
+}
+
+function dashProject(p) {
+  const next = p.next
+    ? `<button class="dp-next" data-act="open-next" data-project="${p.id}" data-id="${p.next.id}" title="Open next task">
+         <span class="nx-l">Next</span><span class="nx-t">${esc(p.next.title)}</span>${dueChip(p.next.due_date, p.next.status)}</button>`
+    : `<div class="dp-next none">${p.open ? 'Nothing on you, waiting on others' : 'No open tasks'}</div>`;
+  return `<div class="dproj ${p.overdue ? 'has-over' : ''}" data-act="go" data-href="#/project/${p.id}">
+    <div class="dp-head"><a class="dp-name" href="#/project/${p.id}">${esc(p.name)}</a>
+      ${p.project_no ? `<span class="badge">${esc(p.project_no)}</span>` : ''}</div>
+    ${SIMPLE() ? groupTiles(p) : statusGrid(p)}
+    ${SIMPLE()
+    ? `<div class="dp-foot"><progress class="prog" max="${p.total || 1}" value="${p.closed}"></progress>
+        <span class="dp-due">${p.closed}/${p.total} done${p.due_date ? ' · ends ' + esc(fmtDate(p.due_date)) : ''}</span>
+        ${p.overdue ? `<span class="over-chip">${p.overdue} overdue</span>` : ''}</div>`
+    : `<div class="dp-foot">${statusBar(p.by_status, STATUS_META.map((x) => x.key))}
+        <span class="dp-due">${p.open} open / ${p.total}${p.due_date ? ' · ends ' + esc(fmtDate(p.due_date)) : ''}</span></div>`}
+    ${next}
+  </div>`;
+}
+
+const SIMPLE = () => ((S.tree && S.tree.settings) || {}).dashboard_mode !== 'detailed';
+// Simple mode: 2 groups. "On me" = statuses in group me, "Waiting" = group other. Hover shows the per-status split.
+function groupTip(o, g) {
+  return STATUS_META.filter((x) => x.grp === g && o.by_status[x.key]).map((x) => `${x.label}: ${o.by_status[x.key]}`).join(' · ') || 'none';
+}
+function groupTiles(o) {
+  return `<div class="ggrid">
+    <div class="g g-me ${o.me ? '' : 'zero'}" title="${esc(groupTip(o, 'me'))}"><b>${o.me}</b><span>On me</span></div>
+    <div class="g g-other ${o.other ? '' : 'zero'}" title="${esc(groupTip(o, 'other'))}"><b>${o.other}</b><span>Waiting on others</span></div>
+  </div>`;
+}
+
+// Summary tiles. linkable=true only on the overview (the views they link to are global).
+function kpiStrip(T, days, { linkable = false, compact = false } = {}) {
+  const tile = (cls, n, label, href, title) => (linkable && href
+    ? `<a class="kpi ${cls} ${n ? '' : 'zero'}" href="${href}" title="${esc(title || '')}"><b>${n}</b><span>${label}</span></a>`
+    : `<div class="kpi ${cls} ${n ? '' : 'zero'}" title="${esc(title || '')}"><b>${n}</b><span>${label}</span></div>`);
+  const groups = SIMPLE()
+    ? tile('g-me', T.me, 'On me', '#/today', groupTip(T, 'me')) + tile('g-other', T.other, 'Waiting on others', '#/attention', groupTip(T, 'other'))
+    : STATUS_META.filter((x) => x.on_dashboard).map((x) => `<div class="kpi ${T.by_status[x.key] ? '' : 'zero'}" data-st="${esc(x.key)}"><b>${T.by_status[x.key] || 0}</b><span>${esc(x.label)}</span></div>`).join('');
+  return `<section class="kpis ${compact ? 'compact' : ''}">${groups}
+    ${SIMPLE() ? tile('k-week', T.due_soon, `Due in ${days} days`, '#/week') : ''}
+    ${tile('k-over', T.overdue, 'Overdue', '#/overdue')}
+    ${!linkable ? `<div class="kpi k-done ${T.closed ? '' : 'zero'}" title="Closed tasks / all tasks"><b>${T.closed}<small>/${T.total}</small></b><span>Done</span></div>` : ''}
+  </section>`;
+}
+
+// Same numbers as the server's dashboard, computed from a project's task list
+function projectTotals(tasks, days) {
+  const t0 = todayISO();
+  const d = new Date(t0 + 'T00:00:00'); d.setDate(d.getDate() + days);
+  const soon = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const T = { by_status: Object.fromEntries(STATUS_META.map((x) => [x.key, 0])), me: 0, other: 0, closed: 0, open: 0, overdue: 0, due_soon: 0, total: tasks.length };
+  tasks.forEach((t) => {
+    const g = stMeta(t.status).grp;
+    T.by_status[t.status] = (T.by_status[t.status] || 0) + 1;
+    T[g] += 1;
+    if (g !== 'closed') {
+      T.open += 1;
+      if (t.due_date && t.due_date < t0) T.overdue += 1;
+      if (t.due_date && t.due_date <= soon) T.due_soon += 1;
+    }
+  });
+  return T;
+}
+
+function compactSite(s) {
+  return `<div class="dcompact">
+    <div class="crow chead"><span>Project</span><span>On me</span><span>Waiting</span><span></span></div>
+    ${s.projects.map((p) => `<a class="crow" href="#/project/${p.id}">
+      <span class="cname">${esc(p.name)}${p.project_no ? ` <span class="pno">${esc(p.project_no)}</span>` : ''}</span>
+      <span class="cn g-me ${p.me ? '' : 'zero'}" title="${esc(groupTip(p, 'me'))}">${p.me}</span>
+      <span class="cn g-other ${p.other ? '' : 'zero'}" title="${esc(groupTip(p, 'other'))}">${p.other}</span>
+      <span class="cover">${p.overdue ? `${p.overdue} overdue` : ''}</span></a>`).join('') || '<div class="empty">No active projects.</div>'}
+  </div>`;
+}
+
+function siteCard(s, collapsed) {
+  return `<section class="dsite ${s.overdue ? 'has-over' : ''} ${collapsed ? 'collapsed' : ''}" data-id="${s.id}">
+    <header class="dsite-h">
+      <span class="dsite-handle" title="Drag to reorder sites">⋮⋮</span>
+      <button class="icon sm dsite-caret" data-act="toggle-dsite" data-id="${s.id}" aria-expanded="${!collapsed}" title="${collapsed ? 'Expand' : 'Minimize'}">${collapsed ? '▸' : '▾'}</button>
+      <a href="#/site/${s.id}">${esc(s.name)}</a>
+      <span class="dsite-sum">${s.projects.length} project${s.projects.length === 1 ? '' : 's'} · ${SIMPLE() ? `<b>${s.me}</b> on me · ${s.other} waiting` : `${s.open} open`}${s.overdue ? ` · <b class="red">${s.overdue} overdue</b>` : ''}</span></header>
+    ${collapsed ? compactSite(s) : `<div class="dprojs">${s.projects.map(dashProject).join('') || '<div class="empty">No active projects.</div>'}</div>`}
+  </section>`;
+}
+
+async function renderDashboard() {
+  const d = await api('GET', '/dashboard');
+  const T = d.totals;
+  const openKeys = STATUS_META.filter((x) => x.grp !== 'closed').map((x) => x.key);
+  const maxOpen = Math.max(1, ...d.sites.map((s) => s.open));
+  const simple = SIMPLE();
+  const collapsedSet = new Set((S.tree.settings || {}).dash_collapsed || []);
+  const bar = (s) => (simple
+    ? `<div class="sbar">${s.me ? `<i class="seg g-me" data-w="${(s.me / s.open) * 100}" title="On me: ${s.me}"></i>` : ''}${s.other ? `<i class="seg g-other" data-w="${(s.other / s.open) * 100}" title="Waiting on others: ${s.other}"></i>` : ''}</div>`
+    : statusBar(s.by_status, openKeys));
+  $('#main').innerHTML = `
+    <header class="page-h"><div><h1>Dashboard</h1>
+      <div class="sub">${T.open} open tasks across ${d.sites.length} site${d.sites.length === 1 ? '' : 's'} · ${T.due_soon} due in the next ${d.due_soon_days} days</div></div>
+      <div class="actions"><div class="segctl" role="group" aria-label="Dashboard detail">
+        <button class="${simple ? 'on' : ''}" data-act="dash-mode" data-mode="simple">Simple</button>
+        <button class="${simple ? '' : 'on'}" data-act="dash-mode" data-mode="detailed">Detailed</button></div></div></header>
+    ${kpiStrip(T, d.due_soon_days, { linkable: true })}
+    <h2>Workload by site (open tasks)</h2>
+    <div class="wl card">${d.sites.map((s) => `
+      <a class="wl-row" href="#/site/${s.id}">
+        <span class="wl-name">${esc(s.name)}</span>
+        <span class="wl-track"><span class="wl-fill" data-w="${(s.open / maxOpen) * 100}">${bar(s)}</span></span>
+        <span class="wl-n">${s.open}<small> open</small></span>
+        <span class="wl-over ${s.overdue ? '' : 'zero'}">${s.overdue} overdue</span>
+      </a>`).join('') || '<div class="empty">No sites yet.</div>'}
+      <div class="wl-legend">${simple ? '<span><i class="seg g-me"></i>On me</span><span><i class="seg g-other"></i>Waiting on others</span>'
+    : STATUS_META.filter((x) => x.grp !== 'closed').map((x) => `<span data-st="${esc(x.key)}"><i class="seg"></i>${esc(x.label)}</span>`).join('')}</div>
+    </div>
+    <div class="h2-row"><h2>Sites</h2>
+      ${d.sites.length ? `<span class="muted small">Drag ⋮⋮ to reorder</span>
+      <button class="link small" data-act="dsite-all" data-open="1">Expand all</button>
+      <button class="link small" data-act="dsite-all" data-open="0">Minimize all</button>` : ''}</div>
+    <div class="dash-sites" id="dash-sites">${d.sites.map((s) => siteCard(s, collapsedSet.has(s.id))).join('')}</div>`;
+  if (window.Sortable && $('#dash-sites')) window.Sortable.create($('#dash-sites'), {
+    handle: '.dsite-handle', animation: 160, ghostClass: 'drag-ghost',
+    onEnd: async (evt) => {
+      if (evt.oldIndex === evt.newIndex) return;
+      const ids = [...$('#dash-sites').children].map((el) => +el.dataset.id);
+      try { await api('POST', '/sites/order', { ids }); toast('Site order saved'); } catch (_) { /* toast */ }
+      await refresh();
+    },
+  });
+  // widths via CSSOM (inline style attributes are blocked by the CSP)
+  document.querySelectorAll('#main [data-w]').forEach((el) => { el.style.width = el.dataset.w + '%'; });
+}
+
+function infoField(s, label, field, hint, ph) {
+  return `<label class="ifield"><span>${label}</span>
+    <input value="${esc(s[field])}" placeholder="${esc(ph || '')}" data-change="field" data-kind="sites" data-id="${s.id}" data-field="${field}">
+    ${hint ? `<small>${hint}</small>` : ''}</label>`;
+}
+
+async function renderSite(id) {
+  const [s, dash] = await Promise.all([api('GET', `/sites/${id}`), api('GET', `/dashboard?site_id=${id}`)]);
+  const ds = dash.sites[0] || { projects: [], by_status: {}, me: 0, other: 0, closed: 0, open: 0, overdue: 0, due_soon: 0, total: 0 };
+  const closedProjects = s.projects.filter((p) => p.status === 'done');
+  $('#main').innerHTML = `
+    <header class="page-h">
+      <div class="grow"><div class="crumbs">Site</div>
+        <input class="h1-input" value="${esc(s.name)}" data-change="field" data-kind="sites" data-id="${id}" data-field="name" aria-label="Site name"></div>
+      <div class="actions"><button class="btn primary" data-act="new-project" data-site="${id}">+ New project</button>
+        <button class="btn ghost danger" data-act="del-site" data-id="${id}">Delete</button></div>
+    </header>
+    <section class="card info-grid">
+      ${infoField(s, 'Contact', 'contact', '', 'Name, role, phone')}
+      ${infoField(s, 'Access method', 'access', '', 'VPN, jump host, on-site...')}
+      ${infoField(s, 'Maintenance window', 'maint_window', '', 'e.g. Sat 22:00-02:00')}
+      ${infoField(s, 'Credential reference', 'cred_ref', '🔒 Pointer to your vault entry only. Never paste passwords here.', 'vault: customer/admin')}
+    </section>
+    <h2>Summary</h2>
+    ${kpiStrip(ds, dash.due_soon_days)}
+    <h2>Projects</h2>
+    <div class="dprojs site-projs">${ds.projects.map(dashProject).join('')}
+      <button class="pcard add" data-act="new-project" data-site="${id}">+ New project</button></div>
+    ${closedProjects.length ? `<h2>Closed projects</h2>
+    <div class="proj-grid">${closedProjects.map((p) => `
+      <a class="pcard ${p.status}" href="#/project/${p.id}">
+        <div class="pc-top"><span class="badge">${esc(p.project_no || 'no project no.')}</span><span class="pstat ${p.status}">${esc((PSTAT.find((x) => x[0] === p.status) || [, p.status])[1])}</span></div>
+        <div class="pc-name">${esc(p.name)}</div>
+        <div class="pc-prog">${progress(p.task_done, p.task_total)}</div>
+        <div class="pc-due">${p.task_open} open${p.due_date ? ' · ends ' + esc(fmtDate(p.due_date)) : ''}</div>
+      </a>`).join('')}
+    </div>` : ''}
+    <h2>Site notes</h2>${notesBlock(s.notes, 'site_id', id)}`;
+}
+
+function projectView(id) {
+  try { const v = localStorage.getItem('td_view_' + id); if (v === 'board' || v === 'list') return v; } catch (_) { /* ignore */ }
+  return (S.tree.settings || {}).default_project_view || 'board';
+}
+
+function tplSelect(id) {
+  const tpls = S.tree.templates || [];
+  return `<select id="${id}" class="qa-tpl" aria-label="Checklist template" title="Pre-fill subtasks from a checklist template">
+    <option value="">No checklist</option>${tpls.map((t) => `<option value="${t.id}">${esc(t.name)} (${t.count})</option>`).join('')}</select>`;
+}
+
+function boardCard(t) {
+  const tags = tagList(t.tags).map((x) => `<span class="tag">${esc(x)}</span>`).join('');
+  return `<div class="bcard ${S.route.task === t.id ? 'sel' : ''} ${isClosed(t.status) ? 'closed' : ''}" data-act="open-task" data-id="${t.id}">
+    <div class="bc-top"><span class="prio p-${t.priority}" title="Priority: ${t.priority}"></span><span class="bc-title">${esc(t.title)}</span></div>
+    ${tags ? `<div class="bc-tags">${tags}</div>` : ''}
+    <div class="bc-meta">
+      ${subToggle(t)}
+      ${t.note_count ? `<span class="meta" title="Notes">✎ ${t.note_count}</span>` : ''}
+      <span class="grow"></span>${dueChip(t.due_date, t.status)}</div>
+    ${subsInline(t)}
+  </div>`;
+}
+
+function expandAllBtn(p) {
+  const ids = p.tasks.filter((t) => t.sub_total).map((t) => t.id);
+  if (!ids.length) return '';
+  const all = ids.every((i) => S.expanded.has(i));
+  return `<button class="btn sm" data-act="expand-all" data-ids="${ids.join(',')}" data-open="${all ? 0 : 1}">${all ? '▾ Collapse subtasks' : '▸ Expand subtasks'}</button>`;
+}
+
+function renderBoard(p) {
+  const layout = ((S.tree && S.tree.settings) || {}).board_layout === 'row' ? 'row' : 'grid';
+  const cols = STATUS_META.filter((x) => x.on_board);
+  const hidden = STATUS_META.filter((x) => !x.on_board).map((x) => ({ ...x, n: p.tasks.filter((t) => t.status === x.key).length }));
+  const orphan = p.tasks.filter((t) => !STATUS_META.some((x) => x.key === t.status));
+  return `
+    <div class="board-tools">
+      <div class="col-picker">
+        <button class="btn sm" data-act="toggle-colpicker" aria-expanded="${S.colPicker ? 'true' : 'false'}">Columns ▾</button>
+        ${S.colPicker ? `<div class="col-menu">${STATUS_META.map((x) => `
+          <label class="chk" data-st="${esc(x.key)}"><input type="checkbox" ${x.on_board ? 'checked' : ''} data-change="col-toggle" data-key="${esc(x.key)}">
+            <span class="dot"></span>${esc(x.label)}</label>`).join('')}
+          <a class="link small" href="#/settings">Edit statuses…</a></div>` : ''}
+      </div>
+      ${expandAllBtn(p)}
+      <div class="segctl" role="group" aria-label="Board layout">
+        <button class="${layout === 'grid' ? 'on' : ''}" data-act="board-layout" data-layout="grid" title="Columns wrap onto multiple rows">⊞ Grid</button>
+        <button class="${layout === 'row' ? 'on' : ''}" data-act="board-layout" data-layout="row" title="All columns in one row (scroll sideways)">⇆ Row</button></div>
+      <span class="muted small">Drag cards between columns to change status, or up/down to reorder.</span>
+    </div>
+    <div class="board ${layout}" id="board">${cols.map((c) => {
+      const ts = p.tasks.filter((t) => t.status === c.key);
+      return `<section class="bcol" data-st="${esc(c.key)}">
+        <header class="bcol-h"><span class="dot"></span><span class="bcol-t">${esc(c.label)}</span><span class="bcol-n">${ts.length}</span>
+          <button class="icon sm" data-act="col-add" data-status="${esc(c.key)}" title="Add a task to ${esc(c.label)}">+</button></header>
+        ${S.colAdd === c.key ? `<div class="bcol-add"><input data-enter="col-add-task" data-status="${esc(c.key)}" data-project="${p.id}" placeholder="Task title, Enter" autocomplete="off"></div>` : ''}
+        <div class="bcards" data-status="${esc(c.key)}">${ts.map(boardCard).join('')}</div>
+      </section>`;
+    }).join('') || '<div class="empty">No columns selected. Use “Columns” to pick statuses.</div>'}</div>
+    ${hidden.length || orphan.length ? `<div class="board-hidden">Hidden: ${hidden.map((x) => `<span data-st="${esc(x.key)}"><span class="dot"></span>${esc(x.label)} (${x.n})</span>`).join('')}
+      ${orphan.length ? `<span>Unknown status (${orphan.length})</span>` : ''}</div>` : ''}`;
+}
+
+function initBoard(pid) {
+  if (!window.Sortable) return;
+  document.querySelectorAll('#board .bcards').forEach((el) => window.Sortable.create(el, {
+    group: 'tasks', animation: 160, delay: 150, delayOnTouchOnly: true, emptyInsertThreshold: 24,
+    ghostClass: 'drag-ghost', chosenClass: 'drag-chosen', dragClass: 'drag-drag',
+    filter: '.subs-inline, .sub-toggle', preventOnFilter: false,
+    onEnd: async (evt) => {
+      if (evt.to === evt.from && evt.oldIndex === evt.newIndex) return;
+      const ids = [...evt.to.children].map((c) => +c.dataset.id).filter(Boolean);
+      try {
+        await api('POST', '/tasks/reorder', { project_id: pid, status: evt.to.dataset.status, ids });
+        toast(evt.to === evt.from ? 'Reordered' : `→ ${stLabel(evt.to.dataset.status)}`);
+      } catch (_) { /* toast shown */ }
+      await refresh();
+    },
+  }));
+}
+
+async function renderProject(id) {
+  const p = await api('GET', `/projects/${id}`);
+  const open = p.tasks.filter((t) => !isClosed(t.status));
+  const done = p.tasks.filter((t) => isClosed(t.status));
+  const view = projectView(id);
+  const scroll = $('#board') ? $('#board').scrollLeft : 0;
+  $('#main').innerHTML = `
+    <header class="page-h">
+      <div class="grow"><div class="crumbs"><a href="#/site/${p.site_id}">${esc(p.site_name)}</a> ›</div>
+        <input class="h1-input" value="${esc(p.name)}" data-change="field" data-kind="projects" data-id="${id}" data-field="name" aria-label="Project name"></div>
+      <div class="actions">
+        <div class="segctl" role="group" aria-label="View">
+          <button class="${view === 'board' ? 'on' : ''}" data-act="set-view" data-view="board" data-id="${id}">▥ Board</button>
+          <button class="${view === 'list' ? 'on' : ''}" data-act="set-view" data-view="list" data-id="${id}">☰ List</button></div>
+        <button class="btn" data-act="export-md" data-id="${id}" data-name="${esc(p.name)}">Export .md</button>
+        <button class="btn ghost danger" data-act="del-project" data-id="${id}">Delete</button></div>
+    </header>
+    <section class="meta-row">
+      <label>Project no. <input value="${esc(p.project_no)}" placeholder="PRJ-..." data-change="field" data-kind="projects" data-id="${id}" data-field="project_no"></label>
+      <label>Status <select data-change="field" data-kind="projects" data-id="${id}" data-field="status">${opts(PSTAT, p.status)}</select></label>
+      <label>Start <input type="date" value="${esc(p.start_date || '')}" data-change="field" data-kind="projects" data-id="${id}" data-field="start_date"></label>
+      <label>Due <input type="date" value="${esc(p.due_date || '')}" data-change="field" data-kind="projects" data-id="${id}" data-field="due_date"></label>
+      <div class="meta-prog">${progress(done.length, p.tasks.length)}</div>
+    </section>
+    ${kpiStrip(projectTotals(p.tasks, (S.tree.settings || {}).due_soon_days || 7), (S.tree.settings || {}).due_soon_days || 7, { compact: true })}
+    <div class="qa-row">
+      <input id="quick-add" class="quick-add" data-enter="add-task" data-project="${id}" placeholder="+ Add a task and hit Enter   ( n )" autocomplete="off">
+      ${tplSelect('qa-tpl')}
+    </div>
+    ${view === 'board' ? renderBoard(p) : `
+      <div class="board-tools">${expandAllBtn(p)}</div>
+      <div class="tlist">${open.map((t) => taskRow(t, false)).join('') || '<div class="empty">No open tasks.</div>'}</div>
+      ${done.length ? `<button class="link done-toggle" data-act="toggle-done">${S.showDone ? '▾' : '▸'} Closed (${done.length})</button>
+        ${S.showDone ? `<div class="tlist done-list">${done.map((t) => taskRow(t, false)).join('')}</div>` : ''}` : ''}`}
+    <h2>Project notes</h2>${notesBlock(p.notes, 'project_id', id)}`;
+  if (view === 'board') {
+    initBoard(id);
+    if ($('#board')) $('#board').scrollLeft = scroll;
+    const ca = $('.bcol-add input'); if (ca) ca.focus();
+  }
+}
+
+/* ------------------------------------------------------------------ settings */
+async function renderSettings() {
+  const [sts, tpls] = await Promise.all([api('GET', '/statuses'), api('GET', '/templates')]);
+  const cfg = S.tree.settings || {};
+  $('#main').innerHTML = `
+    <header class="page-h"><div><h1>Settings</h1><div class="sub">Make TaskDude fit how you work. Changes save automatically.</div></div></header>
+
+    <h2>Appearance</h2>
+    <section class="card appear">
+      <div class="ap-row"><span class="ap-l">Theme</span>
+        <div class="segctl" role="group" aria-label="Theme">${[['system', '🖥 System'], ['light', '☀ Light'], ['dark', '☾ Dark']].map(([k, l]) =>
+          `<button class="${(cfg.theme || 'system') === k ? 'on' : ''}" data-act="set-theme" data-theme="${k}">${l}</button>`).join('')}</div></div>
+      <div class="ap-row"><span class="ap-l">Accent colour</span>
+        <div class="swatches">${ACCENTS.map(([k, l]) => `<button class="sw sw-${k} ${(cfg.accent || 'teal') === k ? 'on' : ''}" data-act="set-accent" data-accent="${k}" title="${l}" aria-label="${l}"></button>`).join('')}</div></div>
+    </section>
+
+    <h2>Task statuses</h2>
+    <section class="card st-card">
+      <div class="st-row st-head"><span></span><span>Colour</span><span>Name</span><span>Group</span><span>Board</span><span>Dashboard</span><span>Tasks</span><span></span></div>
+      <div id="st-list">${sts.map((x) => `
+        <div class="st-row" data-key="${esc(x.key)}" data-st="${esc(x.key)}">
+          <span class="handle" title="Drag to reorder">⋮⋮</span>
+          <input type="color" value="${esc(x.color)}" data-change="st-field" data-key="${esc(x.key)}" data-field="color" aria-label="Colour">
+          <input class="st-label" value="${esc(x.label)}" maxlength="40" data-change="st-field" data-key="${esc(x.key)}" data-field="label" aria-label="Name">
+          <select data-change="st-field" data-key="${esc(x.key)}" data-field="grp" aria-label="Group">${opts(GROUPS, x.grp)}</select>
+          <label class="chk"><input type="checkbox" ${x.on_board ? 'checked' : ''} data-change="st-field" data-key="${esc(x.key)}" data-field="on_board"><span class="sr">Board</span></label>
+          <label class="chk"><input type="checkbox" ${x.on_dashboard ? 'checked' : ''} data-change="st-field" data-key="${esc(x.key)}" data-field="on_dashboard"><span class="sr">Dashboard</span></label>
+          <span class="st-count">${x.task_count}</span>
+          <button class="icon sm" data-act="st-del" data-key="${esc(x.key)}" data-n="${x.task_count}" title="Delete status">×</button>
+        </div>`).join('')}</div>
+      <form id="st-add" class="st-add">
+        <input type="color" name="color" value="#8b96a3" aria-label="Colour">
+        <input name="label" placeholder="New status, e.g. Waiting PO" maxlength="40" required>
+        <select name="grp">${opts(GROUPS, 'me')}</select>
+        <button class="btn primary sm" type="submit">Add status</button>
+      </form>
+      <p class="hint">Drag ⋮⋮ to reorder (board columns follow this order). <b>Group</b> decides behaviour:
+        <i>On me</i> counts as your workload, <i>Waiting on others</i> shows in the “Waiting on others” view, <i>Closed</i> is finished and never overdue.
+        <b>Board</b> = shown as a column, <b>Dashboard</b> = shown as a counter.</p>
+    </section>
+
+    <h2>Checklist templates</h2>
+    <div class="tpl-grid">${tpls.map((t) => `
+      <section class="card tpl">
+        <div class="tpl-h"><input value="${esc(t.name)}" maxlength="100" data-change="tpl-name" data-id="${t.id}" aria-label="Template name">
+          <button class="icon sm" data-act="tpl-del" data-id="${t.id}" title="Delete template">×</button></div>
+        <textarea rows="7" data-change="tpl-subs" data-id="${t.id}" aria-label="Checklist items">${esc(t.subtasks.join('\n'))}</textarea>
+        <div class="muted small">${t.subtasks.length} items · one per line</div>
+      </section>`).join('')}
+      <button class="card tpl add" data-act="tpl-add">+ New template</button>
+    </div>
+
+    <h2>General</h2>
+    <section class="card gen">
+      <label>Default project view <select data-change="setting" data-field="default_project_view">${opts([['board', 'Board (Kanban)'], ['list', 'List']], cfg.default_project_view)}</select></label>
+      <label>Board layout <select data-change="setting" data-field="board_layout">${opts([['grid', 'Grid: columns wrap to new rows'], ['row', 'Single row: scroll sideways']], cfg.board_layout)}</select></label>
+      <label>Dashboard detail <select data-change="setting" data-field="dashboard_mode">${opts([['simple', 'Simple: On me / Waiting'], ['detailed', 'Detailed: every status']], cfg.dashboard_mode)}</select></label>
+      <label>“Due soon” window (days) <input type="number" min="1" max="90" value="${esc(cfg.due_soon_days)}" data-change="setting" data-field="due_soon_days"></label>
+    </section>
+    <p class="about">TaskDude ${esc(S.tree.version ? 'v' + S.tree.version : '')} · open source under the MIT License ·
+      bundles SortableJS (MIT) and Nunito (SIL OFL 1.1).</p>`;
+  paint($('#main'));
+  if (window.Sortable) window.Sortable.create($('#st-list'), {
+    handle: '.handle', animation: 150,
+    onEnd: async () => {
+      const keys = [...$('#st-list').children].map((r) => r.dataset.key);
+      try { await api('POST', '/statuses/order', { keys }); toast('Order saved'); } catch (_) { /* toast */ }
+      await loadTree(); renderSidebar();
+    },
+  });
+  $('#st-add').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target).entries());
+    try { await api('POST', '/statuses', { label: f.label.trim(), color: f.color, grp: f.grp }); toast('Status added'); await refresh(); } catch (_) { /* toast */ }
+  });
+}
+
+async function renderDrawer(id) {
+  let t;
+  try { t = await api('GET', `/tasks/${id}`); } catch (_) { closeDrawer(); return; }
+  const subDone = t.subtasks.filter((x) => x.done).length;
+  const dr = $('#drawer');
+  dr.innerHTML = `
+    <div class="drawer-h">
+      <div class="crumbs"><a href="#/site/${t.site_id}">${esc(t.site_name)}</a> › <a href="#/project/${t.project_id}">${esc(t.project_name)}</a></div>
+      <button class="icon" data-act="close-drawer" title="Close (Esc)">×</button>
+    </div>
+    <textarea class="title-input" rows="2" data-change="field" data-kind="tasks" data-id="${id}" data-field="title" aria-label="Task title">${esc(t.title)}</textarea>
+    <div class="fields">
+      <label>Status <select class="status-sel" data-st="${esc(t.status)}" data-change="field" data-kind="tasks" data-id="${id}" data-field="status">${opts(statusOpts(), t.status)}</select></label>
+      <label>Priority <select data-change="field" data-kind="tasks" data-id="${id}" data-field="priority">${opts(PRIOS, t.priority)}</select></label>
+      <label>Due <input type="date" value="${esc(t.due_date || '')}" data-change="field" data-kind="tasks" data-id="${id}" data-field="due_date"></label>
+      <label class="wide">Tags <input value="${esc(t.tags)}" placeholder="fortinet, faz, cab" data-change="field" data-kind="tasks" data-id="${id}" data-field="tags"></label>
+    </div>
+    <h3>Subtasks <span class="muted">${subDone}/${t.subtasks.length}</span></h3>
+    <div class="subs">${t.subtasks.map((st) => `
+      <div class="sub ${st.done ? 'done' : ''}">
+        <input type="checkbox" ${st.done ? 'checked' : ''} data-change="sub-done" data-id="${st.id}" aria-label="Done">
+        <input class="sub-title" value="${esc(st.title)}" data-change="field" data-kind="subtasks" data-id="${st.id}" data-field="title">
+        <button class="icon sm ${st.notes.length ? 'has' : ''}" data-act="toggle-sub-notes" data-id="${st.id}" title="Notes">✎${st.notes.length || ''}</button>
+        <button class="icon sm" data-act="del-sub" data-id="${st.id}" title="Delete subtask">×</button>
+      </div>
+      ${S.openSubNotes.has(st.id) ? `<div class="sub-notes">${notesBlock(st.notes, 'subtask_id', st.id, true)}</div>` : ''}`).join('')}
+    </div>
+    <input class="add-sub" data-enter="add-sub" data-task="${id}" placeholder="+ Add subtask, Enter" autocomplete="off">
+    <h3>Notes / log</h3>
+    ${notesBlock(t.notes, 'task_id', id)}
+    <div class="drawer-foot"><span class="muted">Created ${fmtTs(t.created_at)}${t.done_at ? ' · done ' + esc(t.done_at) : ''}</span>
+      <button class="btn ghost danger sm" data-act="del-task" data-id="${id}">Delete task</button></div>`;
+  paint(dr);
+  dr.classList.add('open');
+  $('#drawer-backdrop').classList.add('open');
+}
+
+function hideDrawerDom() {
+  $('#drawer').classList.remove('open');
+  $('#drawer-backdrop').classList.remove('open');
+}
+
+async function renderMain() {
+  const r = S.route;
+  try {
+    if (r.page === 'dashboard') await renderDashboard();
+    else if (VIEWS[r.page]) await renderView(r.page);
+    else if (r.page === 'site') await renderSite(r.id);
+    else if (r.page === 'project') await renderProject(r.id);
+    else if (r.page === 'search') await renderSearch(r.q);
+    else if (r.page === 'settings') await renderSettings();
+    else setHash('#/dashboard');
+  } catch (e) {
+    if (e.message !== 'login required') $('#main').innerHTML = `<div class="empty big">Not found or error: ${esc(e.message)}</div>`;
+  }
+  paint($('#main'));
+}
+
+async function render() {
+  const prev = S.route;
+  S.route = parseHash();
+  if (prev.page !== S.route.page || prev.id !== S.route.id) { S.showDone = false; S.colPicker = false; S.colAdd = null; }
+  document.body.classList.remove('sb-open');
+  try { await loadTree(); } catch (_) { return; }
+  renderSidebar();
+  await renderMain();
+  if (S.route.task) await renderDrawer(S.route.task); else hideDrawerDom();
+}
+
+/* refresh after a mutation; keepDrawer=true avoids re-rendering the drawer while user is editing in it */
+async function refresh({ drawer = false } = {}) {
+  await loadTree();
+  renderSidebar();
+  await renderMain();
+  if (drawer && S.route.task) await renderDrawer(S.route.task);
+}
+
+/* ------------------------------------------------------------------ modals */
+/* ---------------- image upload helpers */
+const IMG_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+const MAX_IMG = 10 * 1024 * 1024;
+
+async function uploadImage(file) {
+  if (!IMG_TYPES.includes(file.type)) throw new Error(`${file.name || 'file'}: only PNG, JPEG, GIF or WEBP`);
+  if (file.size > MAX_IMG) throw new Error(`${file.name || 'file'}: larger than 10 MB`);
+  if (window.TD_MOCK_UPLOAD) return window.TD_MOCK_UPLOAD(file);
+  const r = await fetch('/api/files', { method: 'POST', credentials: 'same-origin', body: file,
+    headers: { 'content-type': file.type, 'x-taskdude': '1', 'x-filename': encodeURIComponent(file.name || 'image') } });
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401) { showLogin(); throw new Error('login required'); }
+  if (!r.ok) throw new Error(data.detail || r.statusText);
+  return data;
+}
+
+async function attachTo(ta, files) {
+  const imgs = [...files].filter((f) => f.type && f.type.startsWith('image/'));
+  if (!imgs.length) { if (files.length) toast('Only images can be attached', true); return; }
+  for (const f of imgs) {
+    toast(`Uploading ${f.name || 'image'}...`);
+    try {
+      const r = await uploadImage(f);
+      const name = (f.name || 'screenshot').replace(/[\[\]()\n]/g, '_').slice(0, 60);
+      const tok = `![${name}](att:${r.id})`;
+      const at = ta.selectionStart ?? ta.value.length;
+      const before = ta.value.slice(0, at); const after = ta.value.slice(at);
+      ta.value = before + (before && !before.endsWith('\n') ? '\n' : '') + tok + '\n' + after;
+      toast('Image attached');
+    } catch (e) { toast(e.message, true); }
+  }
+  updatePreviews(ta); ta.focus();
+}
+
+function updatePreviews(ta) {
+  const box = ta.closest('.note-add') && ta.closest('.note-add').querySelector('.note-previews');
+  if (!box) return;
+  const ids = [...ta.value.matchAll(IMG_RE)].map((m) => m[2]);
+  box.innerHTML = ids.map((id) => `<img src="${esc(fileUrl(id))}" alt="attached image ${esc(id)}">`).join('');
+}
+
+function showImage(src, name) {
+  const m = $('#modal');
+  m.innerHTML = `<div class="modal-card lightbox"><div class="lb-h"><span>${esc(name || 'image')}</span>
+    <button type="button" class="icon" data-act="close-modal" title="Close (Esc)">×</button></div>
+    <img src="${esc(src)}" alt="${esc(name || 'image')}"></div>`;
+  m.classList.remove('hidden');
+}
+
+function modal(title, bodyHtml, onSubmit, submitLabel = 'Create', danger = false) {
+  const m = $('#modal');
+  m.innerHTML = `<form class="modal-card"><h3>${esc(title)}</h3>${bodyHtml}
+    <div class="modal-actions"><button type="button" class="btn ghost" data-act="close-modal">Cancel</button>
+    <button type="submit" class="btn ${danger ? 'danger-solid' : 'primary'}">${esc(submitLabel)}</button></div></form>`;
+  m.classList.remove('hidden');
+  const f = $('form', m);
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(f).entries());
+    try { await onSubmit(data); closeModal(); } catch (_) { /* toast already shown */ }
+  });
+  setTimeout(() => { const i = $('input, select', m); if (i) i.focus(); else $('button[type=submit]', m).focus(); }, 30);
+}
+function showText(title, text) {
+  const m = $('#modal');
+  m.innerHTML = `<div class="modal-card wide"><h3>${esc(title)}</h3><pre class="export-pre">${esc(text)}</pre>
+    <div class="modal-actions"><button type="button" class="btn ghost" data-act="close-modal">Close</button>
+    <button type="button" class="btn primary" data-act="copy-text">Copy</button></div></div>`;
+  m.classList.remove('hidden');
+}
+const closeModal = () => { $('#modal').classList.add('hidden'); $('#modal').innerHTML = ''; };
+const askConfirm = (msg, fn) => modal('Are you sure?', `<p class="confirm-msg">${esc(msg)}</p>`, fn, 'Delete', true);
+
+/* ------------------------------------------------------------------ actions */
+const ACTIONS = {
+  'open-task': (el) => openTask(+el.dataset.id),
+  'go': (el) => setHash(el.dataset.href),
+  'set-view': (el) => { try { localStorage.setItem('td_view_' + el.dataset.id, el.dataset.view); } catch (_) { /* ignore */ } renderMain(); },
+  'toggle-subs': (el) => {
+    const id = +el.dataset.id;
+    if (S.expanded.has(id)) S.expanded.delete(id); else S.expanded.add(id);
+    saveExpanded(); renderMain().then(() => { const i = $(`.si-add[data-task="${id}"]`); if (i && S.expanded.has(id) && !el.textContent.includes('/')) i.focus(); });
+  },
+  'expand-all': (el) => {
+    const ids = el.dataset.ids.split(',').map(Number);
+    ids.forEach((i) => (el.dataset.open === '1' ? S.expanded.add(i) : S.expanded.delete(i)));
+    saveExpanded(); renderMain();
+  },
+  'board-layout': async (el) => { await api('PATCH', '/settings', { board_layout: el.dataset.layout }); await refresh(); },
+  'toggle-dsite': async (el) => {
+    const set = new Set((S.tree.settings || {}).dash_collapsed || []);
+    const id = +el.dataset.id;
+    if (set.has(id)) set.delete(id); else set.add(id);
+    await api('PATCH', '/settings', { dash_collapsed: [...set] });
+    await refresh();
+  },
+  'dsite-all': async (el) => {
+    const ids = el.dataset.open === '1' ? [] : [...document.querySelectorAll('#dash-sites .dsite')].map((x) => +x.dataset.id);
+    await api('PATCH', '/settings', { dash_collapsed: ids });
+    await refresh();
+  },
+  'toggle-theme': async () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    window.TD_applyTheme(next); updateThemeIcon();
+    try { await api('PATCH', '/settings', { theme: next }); await loadTree(); } catch (_) { /* toast */ }
+    if (S.route.page === 'settings') renderMain();
+  },
+  'set-theme': async (el) => { window.TD_applyTheme(el.dataset.theme); updateThemeIcon(); await api('PATCH', '/settings', { theme: el.dataset.theme }); await refresh(); },
+  'set-accent': async (el) => { window.TD_applyTheme(null, el.dataset.accent); await api('PATCH', '/settings', { accent: el.dataset.accent }); await refresh(); },
+  'dash-mode': async (el) => { await api('PATCH', '/settings', { dashboard_mode: el.dataset.mode }); await refresh(); },
+  'view-img': (el) => showImage(el.dataset.src, el.dataset.name),
+  'toggle-colpicker': () => { S.colPicker = !S.colPicker; renderMain(); },
+  'col-add': (el) => { S.colAdd = S.colAdd === el.dataset.status ? null : el.dataset.status; renderMain(); },
+  'st-del': (el) => {
+    const key = el.dataset.key; const n = +el.dataset.n;
+    const others = STATUS_META.filter((x) => x.key !== key);
+    if (!n) return askConfirm(`Delete status “${stLabel(key)}”?`, async () => { await api('DELETE', `/statuses/${encodeURIComponent(key)}`); toast('Status deleted'); await refresh(); });
+    modal(`Delete “${stLabel(key)}”`, `<p class="confirm-msg">${n} task(s) use this status. Move them to:</p>
+      <label>Move to<select name="move_to">${opts(others.map((x) => [x.key, x.label]), (others[0] || {}).key)}</select></label>`,
+    async (d) => { await api('DELETE', `/statuses/${encodeURIComponent(key)}?move_to=${encodeURIComponent(d.move_to)}`); toast(`Deleted, ${n} task(s) moved`); await refresh(); }, 'Delete & move', true);
+  },
+  'tpl-add': async () => { await api('POST', '/templates', { name: 'New template', subtasks: ['First step'] }); await refresh(); const i = [...document.querySelectorAll('.tpl-h input')].pop(); if (i) { i.focus(); i.select(); } },
+  'tpl-del': (el) => askConfirm('Delete this checklist template? Existing tasks keep their subtasks.', async () => { await api('DELETE', `/templates/${el.dataset.id}`); toast('Template deleted'); await refresh(); }),
+  'open-next': (el) => setHash(`#/project/${el.dataset.project}/task/${el.dataset.id}`),
+  'close-drawer': () => closeDrawer(),
+  'close-modal': () => closeModal(),
+  'copy-text': async () => { try { await navigator.clipboard.writeText($('#modal pre').textContent); toast('Copied'); } catch (_) { toast('Copy blocked, select the text manually', true); } },
+  'toggle-sidebar': () => document.body.classList.toggle('sb-open'),
+  'toggle-site': (el) => { const id = +el.dataset.id; S.collapsed.has(id) ? S.collapsed.delete(id) : S.collapsed.add(id); saveCollapsed(); renderSidebar(); },
+  'toggle-done': () => { S.showDone = !S.showDone; renderMain(); },
+  'toggle-sub-notes': (el) => { const id = +el.dataset.id; S.openSubNotes.has(id) ? S.openSubNotes.delete(id) : S.openSubNotes.add(id); renderDrawer(S.route.task); },
+  'new-site': () => modal('New site', `
+      <label>Site / customer name<input name="name" required maxlength="120" placeholder="e.g. Acme Bank"></label>`,
+    async (d) => { const r = await api('POST', '/sites', { name: d.name.trim() }); setHash(`#/site/${r.id}`); toast('Site created'); }),
+  'new-project': (el) => {
+    modal('New project', `
+      <label>Project name<input name="name" required maxlength="200" placeholder="e.g. SIEM project"></label>
+      <label>Project no.<input name="project_no" maxlength="60" placeholder="e.g. PRJ-2026-031"></label>
+      <div class="two"><label>Start<input type="date" name="start_date"></label><label>Due<input type="date" name="due_date"></label></div>`,
+    async (d) => {
+      const body = { site_id: +el.dataset.site, name: d.name.trim() };
+      if (d.project_no) body.project_no = d.project_no.trim();
+      if (d.start_date) body.start_date = d.start_date;
+      if (d.due_date) body.due_date = d.due_date;
+      const r = await api('POST', '/projects', body);
+      setHash(`#/project/${r.id}`); toast('Project created');
+    });
+  },
+  'del-site': (el) => askConfirm('Delete this site with ALL its projects, tasks and notes?', async () => { await api('DELETE', `/sites/${el.dataset.id}`); setHash('#/dashboard'); toast('Site deleted'); }),
+  'del-project': (el) => askConfirm('Delete this project with all its tasks and notes?', async () => {
+    const p = S.tree.sites.find((s) => s.projects.some((x) => x.id === +el.dataset.id));
+    await api('DELETE', `/projects/${el.dataset.id}`); setHash(p ? `#/site/${p.id}` : '#/dashboard'); toast('Project deleted');
+  }),
+  'del-task': (el) => askConfirm('Delete this task with its subtasks and notes?', async () => { await api('DELETE', `/tasks/${el.dataset.id}`); closeDrawer(); toast('Task deleted'); }),
+  'del-sub': async (el) => { await api('DELETE', `/subtasks/${el.dataset.id}`); refresh({ drawer: true }); },
+  'del-note': (el) => askConfirm('Delete this note?', async () => { await api('DELETE', `/notes/${el.dataset.id}`); refresh({ drawer: true }); }),
+  'add-note': async (el) => {
+    const ta = el.closest('.note-add').querySelector('textarea');
+    const body = ta.value.trim();
+    if (!body) { ta.focus(); return; }
+    const [key, id] = el.dataset.owner.split(':');
+    await api('POST', '/notes', { [key]: +id, body });
+    ta.value = ''; updatePreviews(ta);
+    toast('Note added');
+    refresh({ drawer: true });
+  },
+  'export-md': (el) => download(`/projects/${el.dataset.id}/export.md`, slug(el.dataset.name) + '.md', 'text/markdown'),
+  'export-json': () => download('/export.json', `taskdude-backup-${todayISO()}.json`, 'application/json'),
+  'logout': async () => { await api('POST', '/logout'); showLogin(); },
+};
+
+const ENTER = {
+  'card-add-sub': async (el) => {
+    const title = el.value.trim(); if (!title) return;
+    const tid = el.dataset.task;
+    await api('POST', '/subtasks', { task_id: +tid, title });
+    await refresh({ drawer: true });
+    const n = $(`.si-add[data-task="${tid}"]`); if (n) n.focus();
+  },
+  'col-add-task': async (el) => {
+    const title = el.value.trim(); if (!title) return;
+    const tpl = $('#qa-tpl') ? $('#qa-tpl').value : '';
+    await api('POST', '/tasks', { project_id: +el.dataset.project, title, status: el.dataset.status, ...(tpl ? { template_id: +tpl } : {}) });
+    await refresh();
+    const n = $('.bcol-add input'); if (n) n.focus();
+  },
+  'search': (el) => { const q = el.value.trim(); if (q.length >= 2) setHash('#/search?q=' + encodeURIComponent(q)); },
+  'add-task': async (el) => {
+    const title = el.value.trim(); if (!title) return;
+    const tpl = $('#qa-tpl') ? $('#qa-tpl').value : '';
+    await api('POST', '/tasks', { project_id: +el.dataset.project, title, ...(tpl ? { template_id: +tpl } : {}) });
+    el.value = '';
+    if (tpl) toast('Task added with checklist');
+    await refresh();
+    $('#quick-add') && $('#quick-add').focus();
+  },
+  'add-sub': async (el) => {
+    const title = el.value.trim(); if (!title) return;
+    await api('POST', '/subtasks', { task_id: +el.dataset.task, title });
+    await refresh({ drawer: true });
+    const n = $('#drawer .add-sub'); if (n) n.focus();
+  },
+};
+
+async function onFieldChange(el) {
+  const { kind, id, field } = el.dataset;
+  let v = el.type === 'checkbox' ? el.checked : el.value;
+  if (el.type === 'date' && !v) v = null;
+  if (field === 'name' || field === 'title') { v = v.trim(); if (!v) { toast('Cannot be empty', true); refresh({ drawer: true }); return; } }
+  await api('PATCH', `/${kind}/${id}`, { [field]: v });
+  if (el.classList.contains('status-sel')) { el.dataset.st = v; paint(el.parentElement); }
+  toast('Saved');
+  await refresh(); // drawer is not re-rendered so focus/tab order inside it survives
+}
+
+/* ------------------------------------------------------------------ events */
+document.addEventListener('click', async (e) => {
+  if (S.colPicker && !e.target.closest('.col-picker')) { // click outside closes the column menu
+    S.colPicker = false;
+    const m = $('.col-menu'); if (m) m.remove();
+  }
+  const a = MEM && e.target.closest('a[href^="#/"]');
+  if (a) { e.preventDefault(); setHash(a.getAttribute('href')); return; }
+  const el = e.target.closest('[data-act]');
+  if (!el) return;
+  // don't open the task when clicking the inline status select
+  if (el.dataset.act === 'open-task' && e.target.closest('select, input, textarea, label, [data-noopen]')) return;
+  const fn = ACTIONS[el.dataset.act];
+  if (fn) { e.preventDefault(); try { await fn(el, e); } catch (_) { /* toast shown */ } }
+});
+
+document.addEventListener('change', async (e) => {
+  const el = e.target.closest('[data-change]');
+  if (!el) return;
+  try {
+    const ch = el.dataset.change;
+    if (ch === 'attach-file') {
+      const ta = el.closest('.note-add').querySelector('textarea');
+      await attachTo(ta, el.files); el.value = ''; return;
+    }
+    if (ch === 'field') await onFieldChange(el);
+    else if (ch === 'col-toggle' || ch === 'st-field') {
+      const field = ch === 'col-toggle' ? 'on_board' : el.dataset.field;
+      const v = el.type === 'checkbox' ? el.checked : el.value;
+      if (field === 'label' && !String(v).trim()) { toast('Name cannot be empty', true); await refresh(); return; }
+      await api('PATCH', `/statuses/${encodeURIComponent(el.dataset.key)}`, { [field]: v });
+      toast('Saved');
+      await refresh();
+    } else if (ch === 'tpl-name') {
+      if (!el.value.trim()) { toast('Name cannot be empty', true); await refresh(); return; }
+      await api('PATCH', `/templates/${el.dataset.id}`, { name: el.value.trim() }); toast('Saved'); await loadTree();
+    } else if (ch === 'tpl-subs') {
+      await api('PATCH', `/templates/${el.dataset.id}`, { subtasks: el.value.split('\n') }); toast('Saved'); await refresh();
+    } else if (ch === 'setting') {
+      const v = el.type === 'number' ? +el.value : el.value;
+      if (el.type === 'number' && !(v >= 1 && v <= 90)) { toast('1 to 90 days', true); return; }
+      await api('PATCH', '/settings', { [el.dataset.field]: v }); toast('Saved'); await refresh();
+    }
+    else if (ch === 'task-status') {
+      await api('PATCH', `/tasks/${el.dataset.id}`, { status: el.value });
+      toast(el.value === 'done' ? 'Done ✔' : 'Status: ' + stLabel(el.value));
+      await refresh({ drawer: true });
+    } else if (ch === 'sub-done') {
+      await api('PATCH', `/subtasks/${el.dataset.id}`, { done: el.checked });
+      await refresh({ drawer: true });
+    }
+  } catch (_) { /* toast shown */ }
+});
+
+document.addEventListener('keydown', async (e) => {
+  const el = e.target;
+  if (e.key === 'Enter' && !e.shiftKey && el.dataset && el.dataset.enter && ENTER[el.dataset.enter]) {
+    e.preventDefault(); try { await ENTER[el.dataset.enter](el); } catch (_) { /* toast shown */ } return;
+  }
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && el.dataset && el.dataset.ctrlEnter) {
+    e.preventDefault(); const btn = el.closest('.note-add').querySelector('[data-act=add-note]'); ACTIONS['add-note'](btn); return;
+  }
+  if (e.key === 'Enter' && el.classList && el.classList.contains('title-input')) { e.preventDefault(); el.blur(); return; }
+  if (e.key === 'Escape') {
+    if (!$('#modal').classList.contains('hidden')) { closeModal(); return; }
+    if (S.colPicker) { S.colPicker = false; const m = $('.col-menu'); if (m) m.remove(); return; }
+    if (S.route.task) { closeDrawer(); return; }
+  }
+  const typing = /INPUT|TEXTAREA|SELECT/.test(el.tagName);
+  if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === '/') { e.preventDefault(); $('#search').focus(); }
+  if (e.key === 'n' && $('#quick-add')) { e.preventDefault(); $('#quick-add').focus(); }
+});
+
+/* ------------------------------------------------------------------ login + boot */
+function showLogin() {
+  $('#login').classList.remove('hidden');
+  setTimeout(() => $('#login input').focus(), 30);
+}
+$('#login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const pw = e.target.password.value;
+  try {
+    await api('POST', '/login', { password: pw });
+    e.target.password.value = '';
+    $('#login-err').textContent = '';
+    $('#login').classList.add('hidden');
+    render();
+  } catch (err) { $('#login-err').textContent = err.message; }
+});
+
+window.addEventListener('hashchange', render);
+
+// screenshots: paste (Ctrl+V) or drag & drop straight into any note box
+document.addEventListener('paste', (e) => {
+  const ta = e.target.closest && e.target.closest('textarea[data-ctrl-enter]');
+  if (!ta || !e.clipboardData) return;
+  const files = [...e.clipboardData.files];
+  if (files.some((f) => f.type.startsWith('image/'))) { e.preventDefault(); attachTo(ta, files); }
+});
+document.addEventListener('dragover', (e) => {
+  const ta = e.target.closest && e.target.closest('textarea[data-ctrl-enter]');
+  if (ta && e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); ta.classList.add('drop'); }
+});
+document.addEventListener('dragleave', (e) => { if (e.target.classList) e.target.classList.remove('drop'); });
+document.addEventListener('drop', (e) => {
+  const ta = e.target.closest && e.target.closest('textarea[data-ctrl-enter]');
+  if (!ta || !e.dataTransfer || !e.dataTransfer.files.length) return;
+  e.preventDefault(); ta.classList.remove('drop'); attachTo(ta, e.dataTransfer.files);
+});
+document.addEventListener('input', (e) => { if (e.target.matches && e.target.matches('textarea[data-ctrl-enter]')) updatePreviews(e.target); });
+
+(async function boot() {
+  if (window.TD_MOCK) { $('#demo-banner').classList.remove('hidden'); document.body.classList.add('demo'); }
+  try {
+    const me = await api('GET', '/me');
+    if (!me.auth) $('#logout-btn').style.display = 'none';
+    render();
+  } catch (_) { /* login shown */ }
+})();

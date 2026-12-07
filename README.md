@@ -1,0 +1,119 @@
+# TaskDude
+
+**v1.0.0** · [MIT License](LICENSE) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+
+A self-hosted task manager for security and infra work.
+Hierarchy: **Site (customer) → Project (real project, with project no.) → Task → Subtask**, and notes can go on **any** level.
+
+- **Dashboard** (home page): **Simple** mode (default) shows per project how many tasks are **On me** vs **Waiting on others**, plus a done bar, overdue and the next task. **Detailed** mode shows every status. Switch at the top right of the dashboard or in Settings.
+  - **Reorder sites** by dragging ⋮⋮ on a site card (the sidebar follows). **Minimize** a site (▾/▸) to a compact `project | on me | waiting` list; Expand all / Minimize all. Saved on the server.
+- **Summary on every site and project page**: On me / Waiting / Due soon / Overdue / Done, for just that site or project
+- **Kanban board** per project (each card/row has a ▸ ☑ dropdown to tick or add subtasks inline): drag cards between status columns to change status, or up/down to reorder. Works with touch too (long-press to drag). Pick the visible columns with **Columns ▾**. Layout: **Grid** (columns wrap onto new rows, default) or **Row** (one row, scroll sideways). Switch between Board and List per project.
+- **Customization (⚙ Settings)**. Everything here is stored in the DB, no code edits needed:
+  - **Statuses**: add, rename, recolour, reorder (drag), delete (its tasks move to a status you choose)
+  - Each status has a **group**: *On me* (your workload), *Waiting on others*, or *Closed* (finished, never overdue)
+  - Per status: show as a **Board** column, show as a **Dashboard** counter
+  - **Checklist templates**: add/edit/delete; pick one when adding a task to pre-fill its subtasks
+  - Defaults: project view (Board/List), board layout (Grid/Row), dashboard detail (Simple/Detailed), the "due soon" window in days
+- **Appearance**: Light / Dark / System theme (☀/☾ in the sidebar, or Settings) and 6 accent colours. Friendly rounded font (Nunito, bundled, no CDN).
+- Views across all sites: **Today**, **Due in N days**, **Waiting on others**, **Overdue**
+- Timestamped notes with markdown, `inline code` and ```code blocks``` for pasting CLI output
+- **Images in notes** (site, project, task and subtask notes): paste a screenshot (Ctrl+V), drag & drop, or click 📎. Click a thumbnail to view it full size.
+- Export a project to Markdown (for reports and handover), plus a full JSON backup (including your customization)
+- Search across tasks, subtasks, tags, project numbers and notes
+- Shortcuts: `/` search · `n` new task (on a project page) · `Esc` close · `Ctrl+Enter` save note
+
+Upgrading? The DB migrates itself on start: adds `project_no`, the `statuses` / `templates` / `settings` tables with defaults, and renames the v1 statuses `doing` → `in_progress` and `waiting` → `pending`.
+
+Third-party code, vendored in `app/static/vendor/` (no CDN): SortableJS 1.15.7 (MIT), Nunito variable font via Fontsource 5.3.0 (SIL OFL 1.1).
+
+Stack: FastAPI + SQLite + vanilla JS. No build step, no CDN, no external calls.
+
+## Run it (Docker)
+
+```bash
+cp .env.example .env
+# set a strong password
+sed -i "s|^TASKDUDE_PASSWORD=.*|TASKDUDE_PASSWORD=$(openssl rand -base64 24)|" .env
+grep TASKDUDE_PASSWORD .env       # copy it to your password manager
+# optional: TASKDUDE_SEED_DEMO=1 to start with demo data
+
+docker compose up -d --build
+# open http://127.0.0.1:8080
+```
+
+Data is stored in the named volume `taskdude-data` (`/data/taskdude.db`).
+
+### Proxmox notes
+Run it in a small Debian LXC or VM with Docker. Unprivileged LXC + Docker needs `nesting=1` (and usually `keyctl=1`) in the CT options, or just use a VM.
+The compose file binds to `127.0.0.1` only. To reach it from your laptop, either:
+- change the port to `"<LAN-IP>:8080:8080"` and firewall it to your admin subnet, or
+- (better) put a reverse proxy with TLS in front (Caddy, Nginx, Traefik) and set `TASKDUDE_COOKIE_SECURE=1`.
+
+Example Caddyfile:
+```
+tasks.lab.local {
+    tls internal
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+## Run without Docker
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.lock   # exact, tested versions
+TASKDUDE_DB=./data/taskdude.db TASKDUDE_PASSWORD='something-long' \
+  uvicorn app.main:app --host 127.0.0.1 --port 8080
+```
+
+## Image attachments: how they're handled
+- Stored in `/data/files/` (same volume as the DB) under random 128-bit names. Your file name is never used as a path.
+- Type is detected from the **file bytes** (PNG, JPEG, GIF, WEBP), not the extension. **SVG is refused** because it can carry script.
+- Max size: `TASKDUDE_MAX_UPLOAD_MB` (default 10).
+- Served only to logged-in sessions, with `Content-Security-Policy: default-src 'none'; sandbox` and `nosniff`.
+- Images no note references any more (note/task/project deleted) are removed automatically after a 1-hour grace period.
+
+## Backup / restore
+- In-app: sidebar → **Backup (JSON)** (export only; this is your readable copy). It does **not** contain image bytes, so back up the volume too.
+- Full DB copy (consistent while running):
+  ```bash
+  docker exec taskdude python -c "import sqlite3; s=sqlite3.connect('/data/taskdude.db'); d=sqlite3.connect('/data/backup.db'); s.backup(d)"
+  docker cp taskdude:/data/backup.db ./taskdude-$(date +%F).db
+  docker cp taskdude:/data/files ./taskdude-files-$(date +%F)   # note images
+  ```
+- Restore: stop the container, copy the `.db` back into the volume as `/data/taskdude.db`, then start it again.
+
+## Security model (single user)
+| Control | How |
+|---|---|
+| Auth | One password (`TASKDUDE_PASSWORD`), constant-time compare. If it's unset, a random one is generated and printed to the logs. |
+| Brute force | 5 failed logins per IP per 5 min → HTTP 429 |
+| Session | Random 256-bit token, `HttpOnly`, `SameSite=Strict`, optional `Secure`, 12 h TTL, kept in memory (a restart logs you out) |
+| CSRF | SameSite=Strict, plus every write needs the `X-TaskDude: 1` header (which forces a CORS preflight) |
+| XSS | Strict CSP (`script-src 'self'`, no inline), all user data HTML-escaped, markdown renderer escapes first |
+| SQLi | Parameterized queries only; column names come from a whitelist (Pydantic models) |
+| Headers | CSP, `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, `no-store` on API |
+| Container | Non-root uid 10001, read-only rootfs, `cap_drop: ALL`, `no-new-privileges`, localhost bind |
+| Secrets | The **Credential reference** field is meant for a *pointer* (e.g. `vault: acme/faz-admin`). Do not store passwords in TaskDude, because the DB is not encrypted at rest. |
+
+Not included (yet): multi-user/roles, MFA, audit log, encryption at rest. If you need MFA, put it behind an auth proxy (Authelia, authentik, Cloudflare Access) or a VPN.
+
+⚠️ **Exposing it to the internet?** Read [SECURITY.md](SECURITY.md) first. Behind a reverse proxy or Cloudflare Tunnel, the login lockout sees the proxy's IP (known issue in 1.0.0).
+
+## API (quick ref)
+All under `/api`, JSON, cookie auth, and writes need the `X-TaskDude: 1` header.
+`GET /tree` · `GET /views/{today|week|attention|overdue}` · `GET /search?q=`
+`POST|GET|PATCH|DELETE /sites[/id]`, `/projects[/id]` (POST accepts `template`), `/tasks[/id]`, `/subtasks[/id]`, `/notes[/id]`
+`GET /projects/{id}/export.md` · `GET /export.json`
+
+## Project files
+| File | Purpose |
+|---|---|
+| `requirements.lock` | Exact, tested dependency versions (used by the Dockerfile) |
+| `requirements.txt` | Top-level dependencies, for upgrading: install, test, then refresh the lock with `pip freeze` |
+| `demo/` | Offline single-file demo: `python demo/build_demo.py` → `demo/taskdude-demo.html` |
+
+## License
+TaskDude is released under the **MIT License**, see [LICENSE](LICENSE).
+Bundled third-party components (SortableJS, MIT; Nunito font, SIL OFL 1.1) keep their own licenses, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

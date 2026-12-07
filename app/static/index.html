@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TaskDude</title>
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="demo-banner" class="hidden">DEMO MODE: data lives in this page only, resets on reload</div>
+<div id="app">
+  <aside id="sidebar">
+    <div class="brand"><span class="logo">✓</span> TaskDude<button class="icon theme-toggle" data-act="toggle-theme" title="Switch light / dark" aria-label="Switch light or dark theme"></button></div>
+    <input id="search" class="search" type="search" placeholder="Search  ( / )" data-enter="search" autocomplete="off">
+    <div class="sb-label">Views</div>
+    <nav id="views"></nav>
+    <div class="sb-label row">Sites <button class="icon" data-act="new-site" title="New site">+</button></div>
+    <nav id="tree"></nav>
+    <div class="sb-foot">
+      <a class="link" id="settings-link" href="#/settings">⚙ Settings</a>
+      <button class="link" data-act="export-json">Backup (JSON)</button>
+      <button class="link" data-act="logout" id="logout-btn">Logout</button>
+      <span id="app-version" class="ver"></span>
+    </div>
+  </aside>
+  <main id="main"></main>
+  <button id="menu-btn" class="icon" data-act="toggle-sidebar" title="Menu">&#9776;</button>
+</div>
+<div id="drawer-backdrop" data-act="close-drawer"></div>
+<aside id="drawer"></aside>
+<div id="modal" class="hidden"></div>
+<div id="login" class="hidden">
+  <form id="login-form" class="login-card">
+    <div class="brand big"><span class="logo">✓</span> TaskDude</div>
+    <input type="password" name="password" placeholder="Password" autocomplete="current-password" required autofocus>
+    <button class="btn primary" type="submit">Unlock</button>
+    <div id="login-err" class="err"></div>
+  </form>
+</div>
+<div id="toast"></div>
+<script src="/static/vendor/sortable-1.15.7.min.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
