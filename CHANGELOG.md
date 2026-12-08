@@ -19,6 +19,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Changed
 - Search: a note result is now a clickable card (not an `<a>`), so links inside the note work.
+- README: short overview, quick start and screenshots at the top; the full feature list follows.
+- Added `.env.example` (the README and `docker-compose.yml` expect a `.env`, but there was no template).
 
 ## [1.0.0] - 2026-12-08
 
