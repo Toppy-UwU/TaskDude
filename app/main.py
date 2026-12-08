@@ -136,7 +136,14 @@ PRIO_ORDER = "CASE t.priority WHEN 'crit' THEN 0 WHEN 'high' THEN 1 WHEN 'med' T
 COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 DEFAULT_SETTINGS = {"default_project_view": "board", "due_soon_days": 7, "dashboard_mode": "simple", "board_layout": "grid",
-                    "dash_collapsed": [], "theme": "system", "accent": "teal"}  # site ids collapsed on the overview dashboard
+                    "dash_collapsed": [], "theme": "system", "accent": "teal",  # dash_collapsed: site ids minimized on the dashboard
+                    # Calendar page + week summary (all editable in Settings / on the calendar page)
+                    "week_start": "mon",                          # mon | sun
+                    "week_statuses": ["new", "todo", "pending"],  # statuses counted as "work for the week"
+                    "week_overdue": True,                         # also count every open task past its due date
+                    "week_scope": "any",                          # any | week | week_or_none (which due dates count)
+                    "calendar_show_closed": False}
+STATUS_KEY_RE = re.compile(r"^[a-z0-9_]{1,30}$")
 
 
 def statuses(conn) -> list[dict]:
@@ -255,6 +262,11 @@ class SettingsIn(BaseModel):
     dash_collapsed: Optional[list[int]] = Field(default=None, max_length=1000)
     theme: Optional[Literal["system", "light", "dark"]] = None
     accent: Optional[Literal["teal", "blue", "purple", "pink", "orange", "green"]] = None
+    week_start: Optional[Literal["mon", "sun"]] = None
+    week_statuses: Optional[list[str]] = Field(default=None, max_length=30)
+    week_overdue: Optional[bool] = None
+    week_scope: Optional[Literal["any", "week", "week_or_none"]] = None
+    calendar_show_closed: Optional[bool] = None
 
 
 def _check_date(v):
@@ -413,6 +425,92 @@ def view(name: Literal["today", "week", "attention", "overdue"]):
         tasks = db.rows(conn.execute(
             f"{TASK_LIST_SQL} WHERE {where} ORDER BY t.due_date IS NULL, t.due_date, {PRIO_ORDER}", args))
     return {"tasks": tasks, "today": today}
+
+
+# ---------------------------------------------------------------- calendar + week summary
+def _iso(v: Optional[str], name: str) -> Optional[date]:
+    if v in (None, ""):
+        return None
+    try:
+        return date.fromisoformat(v)
+    except ValueError:
+        raise HTTPException(422, f"bad {name}: {v}")
+
+
+def week_of(day: date, week_start: str) -> date:
+    """First day of the week that contains `day` (Monday or Sunday, from settings)."""
+    shift = day.weekday() if week_start == "mon" else (day.weekday() + 1) % 7
+    return day - timedelta(days=shift)
+
+
+@app.get("/api/calendar", dependencies=[Depends(require_auth)])
+def calendar(start: str, end: str):
+    """Tasks with a due date in [start, end] (max 62 days). Closed tasks only if calendar_show_closed is on."""
+    d0, d1 = _iso(start, "start"), _iso(end, "end")
+    if not d0 or not d1 or d1 < d0 or (d1 - d0).days > 62:
+        raise HTTPException(422, "range must be 0-62 days")
+    with db.tx() as conn:
+        show_closed = get_settings(conn)["calendar_show_closed"]
+        only_open = "" if show_closed else f"AND t.status IN {OPEN_SQL}"
+        tasks = db.rows(conn.execute(
+            f"""{TASK_LIST_SQL} WHERE t.due_date BETWEEN ? AND ? AND s.archived = 0 {only_open}
+                ORDER BY t.due_date, {PRIO_ORDER}, {STATUS_ORDER}, t.id""", (d0.isoformat(), d1.isoformat())))
+    return {"tasks": tasks, "today": date.today().isoformat(), "show_closed": show_closed}
+
+
+@app.get("/api/week-summary", dependencies=[Depends(require_auth)])
+def week_summary(start: Optional[str] = None):
+    """Workload for one week, for reporting to a manager. What counts is customizable (Settings):
+    tasks in `week_statuses` (filtered by `week_scope`), plus, if `week_overdue`, every open task past its due date.
+    Projects marked done and archived sites are left out, like on the dashboard."""
+    today = date.today()
+    with db.tx() as conn:
+        cfg = get_settings(conn)
+        sts = statuses(conn)
+        known = {s["key"] for s in sts}
+        sel = [k for k in cfg["week_statuses"] if k in known]
+        d0 = week_of(_iso(start, "start") or today, cfg["week_start"])
+        d1 = d0 + timedelta(days=6)
+        w0, w1, t0 = d0.isoformat(), d1.isoformat(), today.isoformat()
+        scope = {"any": "1",
+                 "week": "t.due_date BETWEEN :w0 AND :w1",
+                 "week_or_none": "(t.due_date IS NULL OR t.due_date BETWEEN :w0 AND :w1)"}[cfg["week_scope"]]
+        args: dict = {"w0": w0, "w1": w1, "today": t0}
+        conds = []
+        if sel:
+            args.update({f"s{i}": k for i, k in enumerate(sel)})
+            conds.append(f"(t.status IN ({', '.join(f':s{i}' for i in range(len(sel)))}) AND {scope})")
+        if cfg["week_overdue"]:
+            conds.append(f"(t.status IN {OPEN_SQL} AND t.due_date < :today)")
+        tasks = []
+        if conds:
+            tasks = db.rows(conn.execute(f"""
+                {TASK_LIST_SQL} WHERE ({' OR '.join(conds)}) AND s.archived = 0 AND p.status != 'done'
+                ORDER BY s.position, s.name COLLATE NOCASE, p.name COLLATE NOCASE,
+                         t.due_date IS NULL, t.due_date, {PRIO_ORDER}, t.id""", args))
+    grp = {s["key"]: s["grp"] for s in sts}
+    totals = {"total": len(tasks), "overdue": 0, "due_in_week": 0, "no_due": 0,
+              "by_status": {s["key"]: 0 for s in sts}}
+    sites: dict[int, dict] = {}
+    for t in tasks:
+        due = t["due_date"]
+        t["overdue"] = bool(due and due < t0 and grp.get(t["status"]) != "closed")
+        t["in_week"] = bool(due and w0 <= due <= w1)
+        t["reason"] = "status" if t["status"] in sel else "overdue"
+        totals["overdue"] += t["overdue"]
+        totals["due_in_week"] += t["in_week"]
+        totals["no_due"] += not due
+        totals["by_status"][t["status"]] = totals["by_status"].get(t["status"], 0) + 1
+        site = sites.setdefault(t["site_id"], {"id": t["site_id"], "name": t["site_name"], "count": 0, "overdue": 0, "projects": {}})
+        proj = site["projects"].setdefault(t["project_id"], {"id": t["project_id"], "name": t["project_name"],
+                                                             "project_no": t["project_no"], "count": 0, "overdue": 0})
+        for o in (site, proj):
+            o["count"] += 1
+            o["overdue"] += t["overdue"]
+    by_site = [{**s, "projects": list(s["projects"].values())} for s in sites.values()]
+    return {"start": w0, "end": w1, "today": t0, "statuses": sel, "overdue_rule": cfg["week_overdue"],
+            "scope": cfg["week_scope"], "week_start": cfg["week_start"], "totals": totals, "by_site": by_site,
+            "tasks": tasks}
 
 
 @app.get("/api/search", dependencies=[Depends(require_auth)])
@@ -843,6 +941,10 @@ def read_settings():
 @app.patch("/api/settings", dependencies=[Depends(require_auth)])
 def patch_settings(body: SettingsIn):
     data = body.model_dump(exclude_unset=True, exclude_none=True)
+    if "week_statuses" in data:
+        if not all(STATUS_KEY_RE.match(k) for k in data["week_statuses"]):
+            raise HTTPException(422, "week_statuses must be status keys")
+        data["week_statuses"] = list(dict.fromkeys(data["week_statuses"]))  # de-dup, keep order
     with db.tx() as conn:
         conn.executemany("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                          [(k, json.dumps(v)) for k, v in data.items()])

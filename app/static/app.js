@@ -64,13 +64,32 @@ const slug = (s) => String(s).replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 60) || '
 const fileUrl = (id) => (window.TD_FILE_URL ? window.TD_FILE_URL(id) : `/api/files/${id}`);
 const IMG_RE = /!\[([^\]\n]*)\]\(att:(\d+)\)/g;
 
+// Links: only http(s). The text is escaped before this runs, so a URL can't break out of the href attribute.
+const extLink = (url, text) => `<a class="ext" href="${url}" target="_blank" rel="noopener noreferrer nofollow" title="${url}">${text}</a>`;
+function trimUrl(u) {
+  // drop sentence punctuation / closing quotes after a pasted URL, and a ')' with no '(' (e.g. "(see https://x)")
+  for (;;) {
+    const m = u.match(/(?:[.,;:!?'\]]|&quot;|&#39;|&gt;|&lt;)$/);
+    if (m) { u = u.slice(0, -m[0].length); continue; }
+    if (u.endsWith(')') && (u.match(/\(/g) || []).length < (u.match(/\)/g) || []).length) { u = u.slice(0, -1); continue; }
+    return u;
+  }
+}
+
 function md(src) {
-  // tiny safe markdown: ```code blocks```, `inline`, **bold**, newlines. Escape first, then format.
-  return String(src).split('```').map((part, i) => {
+  // tiny safe markdown: ```code blocks```, `inline`, **bold**, links, newlines. Escape first, then format.
+  // Finished pieces (images, code, links) are parked as \0N\0 so later rules don't touch them.
+  return String(src).replace(/\0/g, '').split('```').map((part, i) => {
     if (i % 2) return `<pre><code>${esc(part.replace(/^[\w-]*\n/, '').replace(/\n$/, ''))}</code></pre>`;
+    const keep = [];
+    const hold = (html) => `\0${keep.push(html) - 1}\0`;
     return esc(i ? part.replace(/^\n/, '') : part)
-      .replace(IMG_RE, (_, alt, id) => `<button type="button" class="att" data-act="view-img" data-src="${esc(fileUrl(id))}" data-name="${alt}" title="Open image"><img src="${esc(fileUrl(id))}" alt="${alt}" loading="lazy"></button>`)
-      .replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>');
+      .replace(IMG_RE, (_, alt, id) => hold(`<button type="button" class="att" data-act="view-img" data-src="${esc(fileUrl(id))}" data-name="${alt}" title="Open image"><img src="${esc(fileUrl(id))}" alt="${alt}" loading="lazy"></button>`))
+      .replace(/`([^`\n]+)`/g, (_, c) => hold(`<code>${c}</code>`))
+      .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)\0]+)\)/g, (_, text, url) => hold(extLink(url, text)))
+      .replace(/https?:\/\/(?:(?!&quot;|&#39;|&lt;|&gt;)[^\s<\0])+/g, (m) => { const u = trimUrl(m); return u.length > 8 ? hold(extLink(u, u)) + m.slice(u.length) : m; })
+      .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>')
+      .replace(/\0(\d+)\0/g, (_, n) => keep[n]);
   }).join('');
 }
 
@@ -146,7 +165,8 @@ function renderSidebar() {
   const c = S.tree.counts || {};
   VIEWS.week[0] = `Due in ${(S.tree.settings || {}).due_soon_days || 7} days`;
   VIEWS.week[1] = 'Open tasks due soon';
-  $('#views').innerHTML = `<a class="nav ${S.route.page === 'dashboard' ? 'active' : ''}" href="#/dashboard"><span class="ico">▦</span>Dashboard</a>` + Object.entries(VIEWS).map(([k, [label, , ico]]) =>
+  $('#views').innerHTML = `<a class="nav ${S.route.page === 'dashboard' ? 'active' : ''}" href="#/dashboard"><span class="ico">▦</span>Dashboard</a>`
+    + `<a class="nav ${S.route.page === 'calendar' ? 'active' : ''}" href="#/calendar"><span class="ico">▤</span>Calendar</a>` + Object.entries(VIEWS).map(([k, [label, , ico]]) =>
     `<a class="nav ${S.route.page === k ? 'active' : ''}" href="#/${k}"><span class="ico">${ico}</span>${label}<span class="count ${k === 'overdue' && c[k] ? 'red' : ''}">${c[k] || 0}</span></a>`).join('');
   $('#tree').innerHTML = S.tree.sites.map((s) => {
     const col = S.collapsed.has(s.id);
@@ -203,7 +223,7 @@ function notesBlock(notes, key, id, compact) {
       <div class="note-b">${md(n.body)}</div></div>`).join('');
   return `<div class="notes ${compact ? 'compact' : ''}">
     <div class="note-add">
-      <textarea rows="${compact ? 2 : 3}" data-ctrl-enter="add-note" data-owner="${key}:${id}" placeholder="Add a note... paste or drop screenshots here. **bold**, \`code\`, \`\`\`blocks\`\`\`  (Ctrl+Enter)"></textarea>
+      <textarea rows="${compact ? 2 : 3}" data-ctrl-enter="add-note" data-owner="${key}:${id}" placeholder="Add a note... paste or drop screenshots here. **bold**, \`code\`, \`\`\`blocks\`\`\`, links or [text](url)  (Ctrl+Enter)"></textarea>
       <div class="note-previews"></div>
       <div class="note-btns">
         <label class="btn sm ghost attach" title="Attach image (PNG, JPEG, GIF, WEBP, max 10 MB). You can also paste or drag it into the box.">📎 Image
@@ -237,7 +257,8 @@ async function renderSearch(q) {
       const link = n.any_task_id ? `data-act="open-task" data-id="${n.any_task_id}"` : '';
       const href = n.site_id ? `#/site/${n.site_id}` : n.project_id ? `#/project/${n.project_id}` : null;
       const inner = `<div class="note-h"><span>${fmtTs(n.created_at)}</span></div><div class="note-b">${md(n.body)}</div>`;
-      return href ? `<a class="note clickable" href="${href}">${inner}</a>` : `<div class="note clickable" ${link}>${inner}</div>`;
+      // a <div>, not an <a>: a note can now hold its own links, and links can't be nested
+      return `<div class="note clickable" ${href ? `data-act="nav" data-href="${href}"` : link}>${inner}</div>`;
     }).join('') || '<div class="empty">No notes.</div>'}</div>`;
 }
 
@@ -554,6 +575,149 @@ async function renderProject(id) {
   }
 }
 
+/* ------------------------------------------------------------------ calendar + week summary */
+// Dates are handled as local 'YYYY-MM-DD' strings so time zones never shift a due date.
+const pad2 = (n) => String(n).padStart(2, '0');
+const isoOf = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const parseISO = (s) => new Date(s + 'T00:00:00');
+const addDays = (s, n) => { const d = parseISO(s); d.setDate(d.getDate() + n); return isoOf(d); };
+const weekStartOf = (s, ws) => { const d = parseISO(s); const wd = d.getDay(); d.setDate(d.getDate() - (ws === 'sun' ? wd : (wd + 6) % 7)); return isoOf(d); };
+const dayNames = (ws) => { const n = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']; return ws === 'sun' ? n : [...n.slice(1), n[0]]; };
+const fmtDay = (s, o) => parseISO(s).toLocaleDateString([], o);
+const rangeLabel = (a, b) => `${fmtDay(a, { day: 'numeric', month: 'short' })} – ${fmtDay(b, { day: 'numeric', month: 'short', year: 'numeric' })}`;
+const SCOPES = [['any', 'Any due date (or none)'], ['week', 'Due this week only'], ['week_or_none', 'Due this week, or no due date']];
+
+S.cal = { mode: 'month', anchor: todayISO() };
+try { if (localStorage.getItem('td_cal_mode') === 'week') S.cal.mode = 'week'; } catch (_) { /* ignore */ }
+
+function calChip(t, today, week) {
+  const over = !isClosed(t.status) && t.due_date < today;
+  const where = `${t.site_name} › ${t.project_name}${t.project_no ? ' · ' + t.project_no : ''}`;
+  return `<div class="cal-chip ${isClosed(t.status) ? 'closed' : ''} ${over ? 'overdue' : ''}" data-act="open-task" data-id="${t.id}" data-st="${esc(t.status)}"
+      title="${esc(t.title)}\n${esc(where)}\n${esc(stLabel(t.status))}${over ? ' · overdue' : ''}">
+    <span class="cc-top"><span class="prio p-${t.priority}"></span><span class="cc-t">${esc(t.title)}</span></span>
+    ${week ? `<span class="cc-w">${esc(where)}</span><span class="cc-st">${esc(stLabel(t.status))}</span>` : ''}</div>`;
+}
+
+function weekSummaryText(d) {
+  const T = d.totals;
+  const parts = Object.entries(T.by_status).filter(([, n]) => n).map(([k, n]) => `${stLabel(k)} ${n}`);
+  const rule = [d.statuses.map(stLabel).join(', '), d.overdue_rule ? 'overdue open tasks' : ''].filter(Boolean).join(' + ');
+  const out = [`Workload for the week of ${rangeLabel(d.start, d.end)}`, '',
+    `Total: ${T.total} task${T.total === 1 ? '' : 's'} to handle`,
+    parts.length ? `- By status: ${parts.join(' · ')}` : null,
+    `- Overdue: ${T.overdue} · Due this week: ${T.due_in_week}${T.no_due ? ` · No due date: ${T.no_due}` : ''}`];
+  const byProj = {};
+  d.tasks.forEach((t) => { (byProj[t.project_id] = byProj[t.project_id] || []).push(t); });
+  d.by_site.forEach((s) => {
+    out.push('', `${s.name} (${s.count}${s.overdue ? `, ${s.overdue} overdue` : ''})`);
+    s.projects.forEach((p) => {
+      out.push(`  ${p.name}${p.project_no ? ` [${p.project_no}]` : ''}: ${p.count}`);
+      (byProj[p.id] || []).forEach((t) => {
+        const due = t.due_date ? ` (due ${fmtDate(t.due_date)}${t.overdue ? ', OVERDUE' : ''})` : '';
+        out.push(`    - [${stLabel(t.status)}] ${t.title}${due}`);
+      });
+    });
+  });
+  out.push('', `Counted: ${rule || 'nothing (pick statuses in Settings)'}.`);
+  return out.filter((x) => x !== null).join('\n');
+}
+
+function weekSummary(d) {
+  const T = d.totals;
+  const sel = new Set(d.statuses);
+  const tile = (cls, n, label, title) => `<div class="kpi ${cls} ${n ? '' : 'zero'}" title="${esc(title || '')}"><b>${n}</b><span>${label}</span></div>`;
+  return `
+    <div class="h2-row"><h2>Week summary · ${esc(rangeLabel(d.start, d.end))}</h2>
+      <button class="btn sm primary" data-act="week-copy" title="Plain-text summary you can paste into chat or email">📋 Copy for manager</button></div>
+    <section class="card ws-rules">
+      <span class="lbl">Count</span>
+      ${STATUS_META.filter((x) => x.grp !== 'closed').map((x) => `<button class="pill ${sel.has(x.key) ? 'on' : ''}" data-st="${esc(x.key)}" data-act="week-st" data-key="${esc(x.key)}" aria-pressed="${sel.has(x.key)}"><span class="dot"></span>${esc(x.label)}</button>`).join('')}
+      <button class="pill p-over ${d.overdue_rule ? 'on' : ''}" data-act="week-over" aria-pressed="${d.overdue_rule}" title="Any open task past its due date, whatever its status">⏰ + Overdue</button>
+      <label class="ws-scope">due <select data-change="setting" data-field="week_scope" aria-label="Which due dates count">${opts(SCOPES, d.scope)}</select></label>
+      <a class="link small" href="#/settings">More in Settings…</a>
+    </section>
+    <section class="kpis">
+      ${tile('k-total', T.total, 'To handle', 'Tasks matching the rules above, for this week')}
+      ${tile('k-over', T.overdue, 'Overdue', 'Open and past the due date')}
+      ${tile('k-week', T.due_in_week, 'Due this week')}
+      ${tile('', T.no_due, 'No due date')}
+      ${Object.entries(T.by_status).filter(([, n]) => n).map(([k, n]) => `<div class="kpi" data-st="${esc(k)}"><b>${n}</b><span>${esc(stLabel(k))}</span></div>`).join('')}
+    </section>
+    ${d.by_site.length ? `<h2>By site / project</h2>
+    <div class="card ws-sites">${d.by_site.map((s) => `
+      <a class="ws-row site" href="#/site/${s.id}"><span>${esc(s.name)}</span><span class="ws-n">${s.count}</span><span class="ws-o">${s.overdue ? `${s.overdue} overdue` : ''}</span></a>
+      ${s.projects.map((p) => `<a class="ws-row proj" href="#/project/${p.id}"><span>${esc(p.name)}${p.project_no ? ` <span class="pno">${esc(p.project_no)}</span>` : ''}</span>
+        <span class="ws-n">${p.count}</span><span class="ws-o">${p.overdue ? `${p.overdue} overdue` : ''}</span></a>`).join('')}`).join('')}
+    </div>
+    <h2>Tasks</h2>
+    <div class="tlist">${d.tasks.map((t) => taskRow(t, true)).join('')}</div>`
+    : `<div class="empty big">Nothing to report for this week. ${d.statuses.length || d.overdue_rule ? '' : 'Pick at least one status above.'}</div>`}`;
+}
+
+async function renderCalendar() {
+  const cfg = S.tree.settings || {};
+  const ws = cfg.week_start === 'sun' ? 'sun' : 'mon';
+  const C = S.cal;
+  const today = todayISO();
+  const wk0 = weekStartOf(C.anchor, ws);
+  const wk1 = addDays(wk0, 6);
+  let g0; let g1; let title; let month = -1;
+  if (C.mode === 'week') { g0 = wk0; g1 = wk1; title = rangeLabel(wk0, wk1); } else {
+    const a = parseISO(C.anchor);
+    month = a.getMonth();
+    const last = isoOf(new Date(a.getFullYear(), month + 1, 0));
+    g0 = weekStartOf(isoOf(new Date(a.getFullYear(), month, 1)), ws);
+    g1 = addDays(weekStartOf(last, ws), 6);
+    title = a.toLocaleDateString([], { month: 'long', year: 'numeric' });
+  }
+  const [cal, sum] = await Promise.all([api('GET', `/calendar?start=${g0}&end=${g1}`), api('GET', `/week-summary?start=${wk0}`)]);
+  S.weekSum = sum;
+  const byDay = {};
+  cal.tasks.forEach((t) => { (byDay[t.due_date] = byDay[t.due_date] || []).push(t); });
+  const MAX = 4;
+  const days = [];
+  for (let d = g0; d <= g1; d = addDays(d, 1)) days.push(d);
+  const cells = days.map((d) => {
+    const ts = byDay[d] || [];
+    const shown = C.mode === 'week' ? ts : ts.slice(0, MAX);
+    const pd = parseISO(d);
+    const cls = [pd.getMonth() !== month && C.mode !== 'week' ? 'other' : '', d === today ? 'today' : '',
+      C.mode !== 'week' && d >= wk0 && d <= wk1 ? 'selwk' : '', d < today ? 'past' : ''].join(' ');
+    const label = C.mode === 'week' ? fmtDay(d, { weekday: 'short', day: 'numeric' }) : pd.getDate();
+    return `<div class="cal-day ${cls}">
+      <button class="cal-dn" data-act="cal-pick" data-date="${d}" title="Show the week of ${esc(fmtDay(d, { day: 'numeric', month: 'short' }))} in the summary">${esc(label)}</button>
+      <div class="cal-list" data-date="${d}">${shown.map((t) => calChip(t, today, C.mode === 'week')).join('')}</div>
+      ${ts.length > shown.length ? `<button class="link small cal-more" data-act="cal-week" data-date="${d}">+${ts.length - shown.length} more</button>` : ''}
+    </div>`;
+  }).join('');
+  $('#main').innerHTML = `
+    <header class="page-h"><div><h1>Calendar</h1>
+      <div class="sub">Open tasks by due date${cal.show_closed ? ' (closed shown too)' : ''}. Drag a task to another day to change its due date.</div></div></header>
+    <div class="cal-tools">
+      <div class="segctl" role="group" aria-label="Navigate">
+        <button data-act="cal-nav" data-dir="-1" title="Previous">‹</button>
+        <button data-act="cal-nav" data-dir="0">Today</button>
+        <button data-act="cal-nav" data-dir="1" title="Next">›</button></div>
+      <span class="cal-title">${esc(title)}</span>
+      <div class="segctl" role="group" aria-label="Calendar view">
+        <button class="${C.mode === 'week' ? '' : 'on'}" data-act="cal-mode" data-mode="month">Month</button>
+        <button class="${C.mode === 'week' ? 'on' : ''}" data-act="cal-mode" data-mode="week">Week</button></div>
+    </div>
+    <div class="cal ${C.mode === 'week' ? 'week' : 'month'}" id="cal">
+      ${dayNames(ws).map((n) => `<div class="cal-hd">${n}</div>`).join('')}${cells}</div>
+    ${weekSummary(sum)}`;
+  if (window.Sortable) document.querySelectorAll('#cal .cal-list').forEach((el) => window.Sortable.create(el, {
+    group: 'cal', sort: false, animation: 140, delay: 150, delayOnTouchOnly: true, ghostClass: 'drag-ghost',
+    onEnd: async (evt) => {
+      if (evt.to === evt.from) return;
+      const d = evt.to.dataset.date;
+      try { await api('PATCH', `/tasks/${evt.item.dataset.id}`, { due_date: d }); toast(`Due → ${fmtDate(d)}`); } catch (_) { /* toast */ }
+      await refresh();
+    },
+  }));
+}
+
 /* ------------------------------------------------------------------ settings */
 async function renderSettings() {
   const [sts, tpls] = await Promise.all([api('GET', '/statuses'), api('GET', '/templates')]);
@@ -612,6 +776,22 @@ async function renderSettings() {
       <label>Board layout <select data-change="setting" data-field="board_layout">${opts([['grid', 'Grid: columns wrap to new rows'], ['row', 'Single row: scroll sideways']], cfg.board_layout)}</select></label>
       <label>Dashboard detail <select data-change="setting" data-field="dashboard_mode">${opts([['simple', 'Simple: On me / Waiting'], ['detailed', 'Detailed: every status']], cfg.dashboard_mode)}</select></label>
       <label>“Due soon” window (days) <input type="number" min="1" max="90" value="${esc(cfg.due_soon_days)}" data-change="setting" data-field="due_soon_days"></label>
+    </section>
+
+    <h2>Calendar &amp; week summary</h2>
+    <section class="card wk-set">
+      <div class="gen">
+        <label>Week starts on <select data-change="setting" data-field="week_start">${opts([['mon', 'Monday'], ['sun', 'Sunday']], cfg.week_start)}</select></label>
+        <label>Which due dates count <select data-change="setting" data-field="week_scope">${opts(SCOPES, cfg.week_scope)}</select></label>
+      </div>
+      <div class="wk-sts"><span class="ap-l">Count these statuses as work for the week</span>
+        ${sts.map((x) => `<label class="chk" data-st="${esc(x.key)}"><input type="checkbox" ${(cfg.week_statuses || []).includes(x.key) ? 'checked' : ''} data-change="week-status" data-key="${esc(x.key)}"><span class="dot"></span>${esc(x.label)}</label>`).join('')}</div>
+      <label class="chk"><input type="checkbox" ${cfg.week_overdue ? 'checked' : ''} data-change="setting" data-field="week_overdue">
+        Also count every open task past its due date (any status)</label>
+      <label class="chk"><input type="checkbox" ${cfg.calendar_show_closed ? 'checked' : ''} data-change="setting" data-field="calendar_show_closed">
+        Show closed tasks on the calendar</label>
+      <p class="hint">The week summary on the Calendar page counts tasks in the ticked statuses, filtered by “Which due dates count”,
+        plus overdue tasks if that box is ticked. Projects marked Done and archived sites are left out. Counts use each task's <i>current</i> status.</p>
     </section>
     <p class="about">TaskDude ${esc(S.tree.version ? 'v' + S.tree.version : '')} · open source under the MIT License ·
       bundles SortableJS (MIT) and Nunito (SIL OFL 1.1).</p>`;
@@ -677,6 +857,7 @@ async function renderMain() {
   const r = S.route;
   try {
     if (r.page === 'dashboard') await renderDashboard();
+    else if (r.page === 'calendar') await renderCalendar();
     else if (VIEWS[r.page]) await renderView(r.page);
     else if (r.page === 'site') await renderSite(r.id);
     else if (r.page === 'project') await renderProject(r.id);
@@ -820,6 +1001,32 @@ const ACTIONS = {
   'set-accent': async (el) => { window.TD_applyTheme(null, el.dataset.accent); await api('PATCH', '/settings', { accent: el.dataset.accent }); await refresh(); },
   'dash-mode': async (el) => { await api('PATCH', '/settings', { dashboard_mode: el.dataset.mode }); await refresh(); },
   'view-img': (el) => showImage(el.dataset.src, el.dataset.name),
+  nav: (el) => setHash(el.dataset.href),
+  'cal-nav': (el) => {
+    const dir = +el.dataset.dir; const C = S.cal; const t = todayISO();
+    if (!dir) C.anchor = t;
+    else if (C.mode === 'week') C.anchor = addDays(C.anchor, 7 * dir);
+    else { // month: land on the 1st, or on today when that month is the current one
+      const a = parseISO(C.anchor); const first = isoOf(new Date(a.getFullYear(), a.getMonth() + dir, 1));
+      C.anchor = first.slice(0, 7) === t.slice(0, 7) ? t : first;
+    }
+    renderMain();
+  },
+  'cal-mode': (el) => { S.cal.mode = el.dataset.mode; try { localStorage.setItem('td_cal_mode', S.cal.mode); } catch (_) { /* ignore */ } renderMain(); },
+  'cal-pick': (el) => { S.cal.anchor = el.dataset.date; renderMain(); },
+  'cal-week': (el) => { S.cal.anchor = el.dataset.date; S.cal.mode = 'week'; renderMain(); },
+  'week-st': async (el) => {
+    const cur = new Set((S.tree.settings || {}).week_statuses || []);
+    if (cur.has(el.dataset.key)) cur.delete(el.dataset.key); else cur.add(el.dataset.key);
+    await api('PATCH', '/settings', { week_statuses: STATUS_META.map((x) => x.key).filter((k) => cur.has(k)) });
+    await refresh();
+  },
+  'week-over': async () => { await api('PATCH', '/settings', { week_overdue: !(S.tree.settings || {}).week_overdue }); await refresh(); },
+  'week-copy': async () => {
+    if (!S.weekSum) return;
+    const text = weekSummaryText(S.weekSum);
+    showText('Week summary', text);
+  },
   'toggle-colpicker': () => { S.colPicker = !S.colPicker; renderMain(); },
   'col-add': (el) => { S.colAdd = S.colAdd === el.dataset.status ? null : el.dataset.status; renderMain(); },
   'st-del': (el) => {
@@ -930,6 +1137,7 @@ document.addEventListener('click', async (e) => {
     S.colPicker = false;
     const m = $('.col-menu'); if (m) m.remove();
   }
+  if (e.target.closest('a.ext')) return; // link inside a note: let the browser open it (new tab), don't trigger the row's action
   const a = MEM && e.target.closest('a[href^="#/"]');
   if (a) { e.preventDefault(); setHash(a.getAttribute('href')); return; }
   const el = e.target.closest('[data-act]');
@@ -963,9 +1171,12 @@ document.addEventListener('change', async (e) => {
     } else if (ch === 'tpl-subs') {
       await api('PATCH', `/templates/${el.dataset.id}`, { subtasks: el.value.split('\n') }); toast('Saved'); await refresh();
     } else if (ch === 'setting') {
-      const v = el.type === 'number' ? +el.value : el.value;
+      const v = el.type === 'checkbox' ? el.checked : el.type === 'number' ? +el.value : el.value;
       if (el.type === 'number' && !(v >= 1 && v <= 90)) { toast('1 to 90 days', true); return; }
       await api('PATCH', '/settings', { [el.dataset.field]: v }); toast('Saved'); await refresh();
+    } else if (ch === 'week-status') {
+      const keys = [...document.querySelectorAll('[data-change="week-status"]')].filter((x) => x.checked).map((x) => x.dataset.key);
+      await api('PATCH', '/settings', { week_statuses: keys }); toast('Saved'); await refresh();
     }
     else if (ch === 'task-status') {
       await api('PATCH', `/tasks/${el.dataset.id}`, { status: el.value });

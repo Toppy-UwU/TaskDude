@@ -3,6 +3,23 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Calendar page**: open tasks by due date in Month or Week view; drag a task to another day to change its due date;
+  click a task to open it.
+- **Week summary** under the calendar: tasks to handle in the selected week, by status and by site/project, with
+  overdue / due this week / no due date counts, and a **Copy for manager** plain-text export.
+- New settings (Settings → Calendar & week summary, and inline on the calendar page): statuses that count
+  (default New, To do, Pending), include overdue open tasks (default on), which due dates count, week start
+  (Monday/Sunday), show closed tasks on the calendar.
+- API: `GET /api/calendar`, `GET /api/week-summary`.
+- **Clickable links in notes**: bare `http(s)://` URLs and `[text](url)` open in a new tab. Only http/https are
+  linked; text inside `code` and code blocks is left alone.
+
+### Changed
+- Search: a note result is now a clickable card (not an `<a>`), so links inside the note work.
+
 ## [1.0.0] - 2026-12-08
 
 First public release under the MIT License.
