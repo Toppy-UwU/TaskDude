@@ -28,6 +28,7 @@ docker compose up -d --build     # then open http://127.0.0.1:8080
 ```
 
 Want sample data to click around? Set `TASKDUDE_SEED_DEMO=1` in `.env` before the first start.
+Or build the **offline demo** (one HTML file, data resets on reload): `python demo/build_demo.py`.
 
 ## Screenshots
 
@@ -156,6 +157,7 @@ All under `/api`, JSON, cookie auth, and writes need the `X-TaskDude: 1` header.
 | `requirements.lock` | Exact, tested dependency versions (used by the Dockerfile) |
 | `requirements.txt` | Top-level dependencies, for upgrading: install, test, then refresh the lock with `pip freeze` |
 | `.env.example` | All settings with comments. Copy to `.env` |
+| `demo/` | Offline single-file demo: `python demo/build_demo.py` → `demo/taskdude-demo.html` (open it in a browser, no server needed) |
 | `docs/screenshots/` | Images used in this README |
 
 ## License

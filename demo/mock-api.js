@@ -1,0 +1,376 @@
+'use strict';
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Podch and TaskDude contributors
+/* In-browser fake backend for the demo build. Mirrors the FastAPI endpoints in app/main.py closely enough to click around.
+   Data comes from window.TD_DEMO_DATA (a snapshot of the seeded DB); dates are shifted so "today" stays today. */
+(function () {
+  const D = JSON.parse(JSON.stringify(window.TD_DEMO_DATA));
+  const pad = (n) => String(n).padStart(2, '0');
+  const localISO = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const today = () => localISO(new Date());
+  const addDays = (iso, n) => { const d = new Date(iso.slice(0, 10) + 'T00:00:00'); d.setDate(d.getDate() + n); return localISO(d) + iso.slice(10); };
+  const shift = Math.round((new Date(today() + 'T00:00:00') - new Date(D.snapshot_date + 'T00:00:00')) / 864e5);
+  for (const t of ['sites', 'projects', 'tasks', 'subtasks', 'notes']) {
+    for (const r of D[t]) for (const k of ['created_at', 'updated_at', 'done_at', 'start_date', 'due_date']) if (r[k]) r[k] = addDays(r[k], shift);
+  }
+  D.templates.forEach((t) => { t.subtasks = JSON.parse(t.subtasks); });
+  // keep in sync with DEFAULT_SETTINGS in app/main.py
+  D.settings = { default_project_view: 'board', due_soon_days: 7, dashboard_mode: 'simple', board_layout: 'grid', dash_collapsed: [], theme: 'system', accent: 'teal',
+    week_start: 'mon', week_statuses: ['new', 'todo', 'pending'], week_overdue: true, week_scope: 'any', calendar_show_closed: false, ...D.settings };
+
+  const nowTs = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
+  const nextId = (t) => D[t].reduce((m, r) => Math.max(m, r.id), 0) + 1;
+  const clone = (x) => JSON.parse(JSON.stringify(x));
+  const err = (detail) => { throw new Error(detail); };
+  const byId = (t, id) => D[t].find((r) => r.id === id) || err(`${t.slice(0, -1)} not found`);
+  const sts = () => D.statuses.slice().sort((a, b) => a.position - b.position || a.key.localeCompare(b.key));
+  const st = (k) => D.statuses.find((x) => x.key === k);
+  const grp = (k) => (st(k) || {}).grp;
+  const isOpen = (t) => st(t.status) && grp(t.status) !== 'closed';
+  const PO = { crit: 0, high: 1, med: 2, low: 3 };
+  const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+  const bySite = (a, b) => (a.position || 0) - (b.position || 0) || byName(a, b);
+  const notesOf = (k, id) => D.notes.filter((n) => n[k] === id).sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id);
+  const soon = () => addDays(today(), D.settings.due_soon_days);
+  const enrich = (t) => {
+    const p = byId('projects', t.project_id); const s = byId('sites', p.site_id);
+    const subs = D.subtasks.filter((x) => x.task_id === t.id);
+    return { ...t, project_name: p.name, project_no: p.project_no, site_id: p.site_id, site_name: s.name, sub_total: subs.length,
+      sub_done: subs.filter((x) => x.done).length, note_count: D.notes.filter((n) => n.task_id === t.id).length };
+  };
+  const projStats = (p) => {
+    const ts = D.tasks.filter((t) => t.project_id === p.id);
+    return { ...p, task_total: ts.length, task_done: ts.filter((t) => grp(t.status) === 'closed').length, task_open: ts.filter(isOpen).length,
+      task_stuck: ts.filter((t) => grp(t.status) === 'other').length };
+  };
+  const VIEWS = {
+    today: (t) => isOpen(t) && (t.status === 'in_progress' || (t.due_date && t.due_date <= today())),
+    week: (t) => isOpen(t) && t.due_date && t.due_date <= soon(),
+    attention: (t) => grp(t.status) === 'other',
+    overdue: (t) => isOpen(t) && t.due_date && t.due_date < today(),
+  };
+  const cmpView = (a, b) => (!a.due_date - !b.due_date) || (a.due_date || '').localeCompare(b.due_date || '') || PO[a.priority] - PO[b.priority];
+  const stPos = (k) => (st(k) ? st(k).position : 999);
+
+  function del(table, id) {
+    if (table === 'notes' || table === 'templates') { byId(table, id); D[table] = D[table].filter((n) => n.id !== id); return { ok: true }; }
+    byId(table, id);
+    const kill = { sites: [], projects: [], tasks: [], subtasks: [] };
+    kill[table].push(id);
+    D.projects.filter((p) => kill.sites.includes(p.site_id)).forEach((p) => kill.projects.push(p.id));
+    D.tasks.filter((t) => kill.projects.includes(t.project_id)).forEach((t) => kill.tasks.push(t.id));
+    D.subtasks.filter((s) => kill.tasks.includes(s.task_id)).forEach((s) => kill.subtasks.push(s.id));
+    D.notes = D.notes.filter((n) => !(kill.sites.includes(n.site_id) || kill.projects.includes(n.project_id) || kill.tasks.includes(n.task_id) || kill.subtasks.includes(n.subtask_id)));
+    D.subtasks = D.subtasks.filter((s) => !kill.subtasks.includes(s.id));
+    D.tasks = D.tasks.filter((t) => !kill.tasks.includes(t.id));
+    D.projects = D.projects.filter((p) => !kill.projects.includes(p.id));
+    D.sites = D.sites.filter((s) => !kill.sites.includes(s.id));
+    return { ok: true };
+  }
+  const insert = (table, row) => { const id = nextId(table); D[table].push({ id, created_at: nowTs(), ...row }); return id; };
+  const checkColor = (c) => { if (c !== undefined && !/^#[0-9a-fA-F]{6}$/.test(c)) err('color must be #rrggbb'); };
+  const slug = (label) => {
+    const base = label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24) || 'status';
+    let key = base; let n = 2; while (st(key)) key = `${base}_${n++}`; return key;
+  };
+
+  function getProject(id) {
+    const pr = byId('projects', id);
+    return { ...pr, site_name: byId('sites', pr.site_id).name,
+      tasks: D.tasks.filter((t) => t.project_id === id).map(enrich).sort((a, b) => stPos(a.status) - stPos(b.status) || a.position - b.position || a.id - b.id)
+        .map((t) => ({ ...t, subtasks: D.subtasks.filter((x) => x.task_id === t.id).sort((a, b) => a.position - b.position || a.id - b.id)
+          .map(({ id: sid, task_id: tid, title, done, position }) => ({ id: sid, task_id: tid, title, done, position })) })),
+      notes: notesOf('project_id', id) };
+  }
+
+  function exportMd(id) {
+    const p = getProject(id);
+    const out = [`# ${p.name}`, '', `- Site: ${p.site_name}`, `- Project no.: ${p.project_no || '-'}`, `- Status: ${p.status}`, `- Start: ${p.start_date || '-'}  Due: ${p.due_date || '-'}`, ''];
+    for (const t of p.tasks) {
+      out.push(`## [${isOpen(t) ? ' ' : 'x'}] ${t.title}  _(${[(st(t.status) || {}).label || t.status, t.priority, t.due_date ? 'due ' + t.due_date : null].filter(Boolean).join(', ')})_`);
+      D.subtasks.filter((s) => s.task_id === t.id).forEach((s) => out.push(`- [${s.done ? 'x' : ' '}] ${s.title}`));
+      notesOf('task_id', t.id).reverse().forEach((n) => out.push('', `> **${n.created_at}**`, ...n.body.split('\n').map((l) => '> ' + l)));
+      out.push('');
+    }
+    return out.join('\n');
+  }
+
+  function dashboard(siteId) {
+    const keys = sts().map((x) => x.key);
+    const t0 = today(); const w = soon();
+    const EX = ['open', 'overdue', 'due_soon', 'total', 'me', 'other', 'closed'];
+    const empty = () => ({ by_status: Object.fromEntries(keys.map((k) => [k, 0])), ...Object.fromEntries(EX.map((k) => [k, 0])) });
+    const add = (into, src) => { keys.forEach((k) => { into.by_status[k] += src.by_status[k]; }); EX.forEach((k) => { into[k] += src[k]; }); };
+    const totals = empty();
+    const sites = D.sites.filter((s) => !s.archived && (siteId == null || s.id === siteId)).sort(bySite).map((s) => {
+      const projects = D.projects.filter((p) => p.site_id === s.id && p.status !== 'done').sort(byName).map((p) => {
+        const ts = D.tasks.filter((t) => t.project_id === p.id);
+        const open = ts.filter(isOpen);
+        const mine = ts.filter((t) => grp(t.status) === 'me')
+          .sort((a, b) => (!a.due_date - !b.due_date) || (a.due_date || '').localeCompare(b.due_date || '') || (a.status !== 'in_progress') - (b.status !== 'in_progress') || a.position - b.position || a.id - b.id);
+        const n = mine[0];
+        const row = { id: p.id, site_id: s.id, name: p.name, project_no: p.project_no, status: p.status, due_date: p.due_date, ...empty(),
+          next: n ? { project_id: p.id, id: n.id, title: n.title, due_date: n.due_date, status: n.status } : null };
+        ts.forEach((t) => { if (t.status in row.by_status) row.by_status[t.status] += 1; });
+        row.open = open.length; row.total = ts.length;
+        row.overdue = open.filter((t) => t.due_date && t.due_date < t0).length;
+        row.due_soon = open.filter((t) => t.due_date && t.due_date <= w).length;
+        ['me', 'other', 'closed'].forEach((g) => { row[g] = keys.filter((k) => grp(k) === g).reduce((a, k) => a + row.by_status[k], 0); });
+        return row;
+      });
+      const row = { id: s.id, name: s.name, position: s.position, ...empty(), projects };
+      projects.forEach((p) => add(row, p)); add(totals, row);
+      return row;
+    });
+    return { sites, totals, today: t0, due_soon_days: D.settings.due_soon_days, mode: D.settings.dashboard_mode };
+  }
+
+  /* ---- calendar + week summary (mirror /api/calendar and /api/week-summary) */
+  const isoOk = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || '') && !Number.isNaN(new Date(s + 'T00:00:00').getTime());
+  const weekOf = (iso, ws) => { const d = new Date(iso + 'T00:00:00'); const wd = d.getDay(); d.setDate(d.getDate() - (ws === 'sun' ? wd : (wd + 6) % 7)); return localISO(d); };
+  const siteOf = (t) => byId('sites', byId('projects', t.project_id).site_id);
+  const cmpCal = (a, b) => a.due_date.localeCompare(b.due_date) || PO[a.priority] - PO[b.priority] || stPos(a.status) - stPos(b.status) || a.id - b.id;
+
+  function calendar(start, end) {
+    if (!isoOk(start) || !isoOk(end) || end < start || (new Date(end) - new Date(start)) / 864e5 > 62) err('range must be 0-62 days');
+    const show = D.settings.calendar_show_closed;
+    const tasks = D.tasks.filter((t) => t.due_date && t.due_date >= start && t.due_date <= end && !siteOf(t).archived && (show || isOpen(t)));
+    return { tasks: tasks.map(enrich).sort(cmpCal), today: today(), show_closed: show };
+  }
+
+  function weekSummary(start) {
+    if (start && !isoOk(start)) err(`bad start: ${start}`);
+    const cfg = D.settings; const t0 = today();
+    const sel = (cfg.week_statuses || []).filter((k) => st(k));
+    const w0 = weekOf(start || t0, cfg.week_start); const w1 = addDays(w0, 6);
+    const scope = { any: () => true, week: (t) => t.due_date && t.due_date >= w0 && t.due_date <= w1,
+      week_or_none: (t) => !t.due_date || (t.due_date >= w0 && t.due_date <= w1) }[cfg.week_scope] || (() => true);
+    const match = (t) => (sel.includes(t.status) && scope(t)) || (cfg.week_overdue && isOpen(t) && t.due_date && t.due_date < t0);
+    const site = (t) => siteOf(t); const proj = (t) => byId('projects', t.project_id);
+    const tasks = D.tasks.filter((t) => match(t) && !site(t).archived && proj(t).status !== 'done').map(enrich)
+      .sort((a, b) => bySite(site(a), site(b)) || byName(proj(a), proj(b)) || cmpView(a, b) || a.id - b.id);
+    const totals = { total: tasks.length, overdue: 0, due_in_week: 0, no_due: 0, by_status: Object.fromEntries(sts().map((x) => [x.key, 0])) };
+    const sites = new Map();
+    tasks.forEach((t) => {
+      const due = t.due_date;
+      t.overdue = !!(due && due < t0 && grp(t.status) !== 'closed');
+      t.in_week = !!(due && due >= w0 && due <= w1);
+      t.reason = sel.includes(t.status) ? 'status' : 'overdue';
+      totals.overdue += t.overdue; totals.due_in_week += t.in_week; totals.no_due += !due;
+      totals.by_status[t.status] = (totals.by_status[t.status] || 0) + 1;
+      if (!sites.has(t.site_id)) sites.set(t.site_id, { id: t.site_id, name: t.site_name, count: 0, overdue: 0, projects: new Map() });
+      const s = sites.get(t.site_id);
+      if (!s.projects.has(t.project_id)) s.projects.set(t.project_id, { id: t.project_id, name: t.project_name, project_no: t.project_no, count: 0, overdue: 0 });
+      [s, s.projects.get(t.project_id)].forEach((o) => { o.count += 1; o.overdue += t.overdue; });
+    });
+    const bySiteOut = [...sites.values()].map((s) => ({ ...s, projects: [...s.projects.values()] }));
+    return { start: w0, end: w1, today: t0, statuses: sel, overdue_rule: !!cfg.week_overdue, scope: cfg.week_scope, week_start: cfg.week_start,
+      totals, by_site: bySiteOut, tasks };
+  }
+
+  function route(method, path, body) {
+    const [p, qs] = path.split('?');
+    const params = new URLSearchParams(qs || '');
+    const [res, rawId, sub] = p.split('/').filter(Boolean);
+    const id = rawId && /^\d+$/.test(rawId) ? +rawId : null;
+    body = body || {};
+
+    if (res === 'me') return { ok: true, auth: false };
+    if (res === 'login' || res === 'logout') return { ok: true };
+    if (res === 'tree') {
+      const counts = Object.fromEntries(Object.entries(VIEWS).map(([k, f]) => [k, D.tasks.filter(f).length]));
+      const sites = D.sites.filter((s) => !s.archived).sort(bySite)
+        .map((s) => ({ ...s, projects: D.projects.filter((x) => x.site_id === s.id).map(projStats).sort((a, b) => (a.status === 'done') - (b.status === 'done') || byName(a, b)) }));
+      return { sites, counts, statuses: sts(), settings: D.settings, version: D.version,
+        templates: D.templates.slice().sort((a, b) => a.position - b.position || a.id - b.id).map((t) => ({ id: t.id, name: t.name, count: t.subtasks.length })) };
+    }
+    if (res === 'dashboard') return dashboard(params.get('site_id') ? +params.get('site_id') : null);
+    if (res === 'calendar') return calendar(params.get('start'), params.get('end'));
+    if (res === 'week-summary') return weekSummary(params.get('start'));
+    if (res === 'views') return { tasks: D.tasks.filter(VIEWS[rawId]).map(enrich).sort(cmpView), today: today() };
+    if (res === 'search') {
+      const q = (params.get('q') || '').trim().toLowerCase();
+      if (q.length < 2) return { tasks: [], notes: [] };
+      const hit = (s) => String(s || '').toLowerCase().includes(q);
+      const subHits = new Set(D.subtasks.filter((s) => hit(s.title)).map((s) => s.task_id));
+      return {
+        tasks: D.tasks.filter((t) => hit(t.title) || hit(t.tags) || hit(byId('projects', t.project_id).project_no) || subHits.has(t.id)).map(enrich),
+        notes: D.notes.filter((n) => hit(n.body)).map((n) => ({ ...n, any_task_id: n.task_id || (n.subtask_id ? (D.subtasks.find((s) => s.id === n.subtask_id) || {}).task_id : null) })),
+      };
+    }
+    if (res === 'export.json') return { sites: D.sites, projects: D.projects, tasks: D.tasks, subtasks: D.subtasks, notes: D.notes, statuses: D.statuses, templates: D.templates, settings: D.settings };
+
+    /* ---- customization */
+    if (res === 'settings') {
+      if (method === 'PATCH') {
+        if ('due_soon_days' in body && !(body.due_soon_days >= 1 && body.due_soon_days <= 90)) err('due_soon_days must be 1-90');
+        if ('dashboard_mode' in body && !['simple', 'detailed'].includes(body.dashboard_mode)) err('bad dashboard_mode');
+        if ('board_layout' in body && !['grid', 'row'].includes(body.board_layout)) err('bad board_layout');
+        if ('dash_collapsed' in body && !Array.isArray(body.dash_collapsed)) err('bad dash_collapsed');
+        if ('theme' in body && !['system', 'light', 'dark'].includes(body.theme)) err('bad theme');
+        if ('accent' in body && !['teal', 'blue', 'purple', 'pink', 'orange', 'green'].includes(body.accent)) err('bad accent');
+        if ('week_start' in body && !['mon', 'sun'].includes(body.week_start)) err('bad week_start');
+        if ('week_scope' in body && !['any', 'week', 'week_or_none'].includes(body.week_scope)) err('bad week_scope');
+        if ('week_statuses' in body) {
+          if (!Array.isArray(body.week_statuses) || body.week_statuses.length > 30 || !body.week_statuses.every((k) => /^[a-z0-9_]{1,30}$/.test(k))) err('week_statuses must be status keys');
+          body.week_statuses = [...new Set(body.week_statuses)];
+        }
+        ['week_overdue', 'calendar_show_closed'].forEach((k) => { if (k in body && typeof body[k] !== 'boolean') err(`bad ${k}`); });
+        Object.assign(D.settings, body);
+      }
+      return clone(D.settings);
+    }
+    if (res === 'statuses') {
+      if (rawId === 'order') {
+        const keys = body.keys || [];
+        if (keys.length !== D.statuses.length || !D.statuses.every((x) => keys.includes(x.key))) err('keys must list every status exactly once');
+        keys.forEach((k, i) => { st(k).position = i; }); return { ok: true };
+      }
+      if (method === 'GET') return sts().map((x) => ({ ...x, task_count: D.tasks.filter((t) => t.status === x.key).length }));
+      if (method === 'POST') {
+        const label = (body.label || '').trim(); if (!label) err('label required');
+        checkColor(body.color);
+        if (D.statuses.length >= 30) err('max 30 statuses');
+        const key = slug(label);
+        D.statuses.push({ key, label, color: body.color || '#8b96a3', grp: body.grp || 'me', position: Math.max(-1, ...D.statuses.map((x) => x.position)) + 1,
+          on_board: body.on_board === false ? 0 : 1, on_dashboard: body.on_dashboard === false ? 0 : 1 });
+        return { key };
+      }
+      const s = st(rawId) || err('status not found');
+      if (method === 'PATCH') {
+        checkColor(body.color);
+        if ('label' in body) { body.label = String(body.label).trim(); if (!body.label) err('label required'); }
+        ['on_board', 'on_dashboard'].forEach((k) => { if (k in body) body[k] = body[k] ? 1 : 0; });
+        Object.assign(s, body);
+        if ('grp' in body) D.tasks.filter((t) => t.status === s.key).forEach((t) => { t.done_at = body.grp === 'closed' ? (t.done_at || today()) : null; });
+        return { ok: true };
+      }
+      if (method === 'DELETE') {
+        if (D.statuses.length <= 1) err('you need at least one status');
+        const used = D.tasks.filter((t) => t.status === s.key);
+        const to = params.get('move_to');
+        if (used.length) {
+          if (!to || to === s.key || !st(to)) err(`${used.length} task(s) use this status; choose where to move them`);
+          used.forEach((t) => { t.status = to; t.updated_at = nowTs(); t.done_at = grp(to) === 'closed' ? today() : null; });
+        }
+        D.statuses = D.statuses.filter((x) => x.key !== s.key);
+        return { ok: true, moved: used.length };
+      }
+    }
+    if (res === 'templates') {
+      if (method === 'GET') return D.templates.slice().sort((a, b) => a.position - b.position || a.id - b.id);
+      const clean = (a) => (a || []).map((x) => String(x).trim()).filter(Boolean);
+      if (method === 'POST') {
+        if (!(body.name || '').trim()) err('name required');
+        return { id: insert('templates', { name: body.name.trim(), subtasks: clean(body.subtasks), position: D.templates.length }) };
+      }
+      if (method === 'PATCH') {
+        const t = byId('templates', id);
+        if ('name' in body) { if (!String(body.name).trim()) err('name required'); t.name = body.name.trim(); }
+        if ('subtasks' in body) t.subtasks = clean(body.subtasks);
+        return { ok: true };
+      }
+    }
+
+    if (method === 'DELETE') return del(res, id);
+
+    if (res === 'sites') {
+      if (rawId === 'order') {
+        const ids = body.ids || [];
+        if (ids.length !== D.sites.length || !D.sites.every((x) => ids.includes(x.id))) err('ids must list every site exactly once');
+        ids.forEach((sid, i) => { byId('sites', sid).position = i; }); return { ok: true };
+      }
+      if (method === 'POST') {
+        if (!(body.name || '').trim()) err('name required');
+        const pos = Math.max(-1, ...D.sites.map((x) => x.position || 0)) + 1;
+        return { id: insert('sites', { contact: '', access: '', maint_window: '', cred_ref: '', archived: 0, position: pos, ...body }) };
+      }
+      const s = byId('sites', id);
+      if (method === 'PATCH') { Object.assign(s, body); return { ok: true }; }
+      return { ...s, projects: D.projects.filter((x) => x.site_id === id).map(projStats).sort((a, b) => (a.status === 'done') - (b.status === 'done') || byName(a, b)), notes: notesOf('site_id', id) };
+    }
+    if (res === 'projects') {
+      if (sub === 'export.md') return exportMd(id);
+      if (method === 'POST') {
+        if (!(body.name || '').trim() || !body.site_id) err('name and site_id required');
+        byId('sites', body.site_id);
+        return { id: insert('projects', { project_no: '', type: 'general', status: 'active', start_date: null, due_date: null, ...body }) };
+      }
+      if (method === 'PATCH') { Object.assign(byId('projects', id), body); return { ok: true }; }
+      return getProject(id);
+    }
+    if (res === 'tasks') {
+      if (rawId === 'reorder') {
+        if (!st(body.status)) err(`unknown status: ${body.status}`);
+        const ids = body.ids || [];
+        const tasks = ids.map((i) => D.tasks.find((t) => t.id === i && t.project_id === body.project_id));
+        if (tasks.some((t) => !t)) err('task ids do not belong to this project');
+        const closed = grp(body.status) === 'closed';
+        tasks.forEach((t, i) => {
+          if (t.status !== body.status) { t.status = body.status; t.updated_at = nowTs(); t.done_at = closed ? today() : null; }
+          t.position = i;
+        });
+        return { ok: true };
+      }
+      if (method === 'POST') {
+        const { template_id: tplId, ...data } = body;
+        if (!(data.title || '').trim() || !data.project_id) err('title and project_id required');
+        byId('projects', data.project_id);
+        data.status = data.status || (sts().find((x) => x.grp === 'me') || sts()[0]).key;
+        if (!st(data.status)) err(`unknown status: ${data.status}`);
+        const tpl = tplId ? byId('templates', tplId) : null;
+        const col = D.tasks.filter((t) => t.project_id === data.project_id && t.status === data.status).map((t) => t.position);
+        const pos = col.length ? Math.min(...col) - 1 : 0;
+        const tid = insert('tasks', { priority: 'med', due_date: null, tags: '', position: pos, updated_at: nowTs(), done_at: null, ...data });
+        (tpl ? tpl.subtasks : []).forEach((x, j) => D.subtasks.push({ id: nextId('subtasks'), task_id: tid, title: x, done: 0, position: j }));
+        return { id: tid };
+      }
+      const t = byId('tasks', id);
+      if (method === 'PATCH') {
+        delete body.template_id;
+        if ('due_date' in body && body.due_date && !isoOk(body.due_date)) err('bad due_date');
+        if ('status' in body) { if (!st(body.status)) err(`unknown status: ${body.status}`); body.done_at = grp(body.status) === 'closed' ? today() : null; }
+        Object.assign(t, body, { updated_at: nowTs() }); return { ok: true };
+      }
+      return { ...enrich(t),
+        subtasks: D.subtasks.filter((x) => x.task_id === id).sort((a, b) => a.position - b.position || a.id - b.id).map((x) => ({ ...x, notes: notesOf('subtask_id', x.id) })),
+        notes: notesOf('task_id', id) };
+    }
+    if (res === 'subtasks') {
+      if (method === 'POST') {
+        if (!(body.title || '').trim()) err('title required');
+        byId('tasks', body.task_id);
+        const pos = D.subtasks.filter((x) => x.task_id === body.task_id).reduce((m, x) => Math.max(m, x.position), -1) + 1;
+        const nid = nextId('subtasks'); D.subtasks.push({ id: nid, done: 0, position: pos, ...body }); return { id: nid };
+      }
+      if (method === 'PATCH') { const x = byId('subtasks', id); Object.assign(x, body, 'done' in body ? { done: body.done ? 1 : 0 } : {}); return { ok: true }; }
+    }
+    if (res === 'notes') {
+      if (method === 'POST') {
+        if (!(body.body || '').trim()) err('body required');
+        return { id: insert('notes', { site_id: null, project_id: null, task_id: null, subtask_id: null, ...body }) };
+      }
+      if (method === 'PATCH') { byId('notes', id).body = body.body; return { ok: true }; }
+    }
+    err('not found');
+  }
+
+  // image attachments live in memory as blob: URLs (the demo viewer allows blob: images)
+  const FILES = new Map(); let fileSeq = 0;
+  window.TD_FILE_URL = (id) => FILES.get(+id) || '';
+  window.TD_MOCK_UPLOAD = async (file) => {
+    const head = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+    const sig = (arr) => arr.every((b, i) => head[i] === b);
+    const ok = sig([0x89, 0x50, 0x4e, 0x47]) || sig([0xff, 0xd8, 0xff]) || sig([0x47, 0x49, 0x46, 0x38])
+      || (sig([0x52, 0x49, 0x46, 0x46]) && head[8] === 0x57 && head[9] === 0x45 && head[10] === 0x42 && head[11] === 0x50);
+    if (!ok) throw new Error('only PNG, JPEG, GIF or WEBP images are allowed');
+    const id = ++fileSeq; FILES.set(id, URL.createObjectURL(file));
+    return { id, name: file.name, size: file.size, mime: file.type };
+  };
+
+  window.TD_MOCK = async function (method, path, body) {
+    await new Promise((r) => setTimeout(r, 30));
+    try { const r = route(method, path, body ? clone(body) : body); return typeof r === 'string' ? r : clone(r); }
+    catch (e) { if (typeof toast === 'function') toast(e.message, true); throw e; }
+  };
+})();
