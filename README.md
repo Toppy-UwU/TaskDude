@@ -2,8 +2,47 @@
 
 **v1.0.0** · [MIT License](LICENSE) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
-A self-hosted task manager for security and infra work.
-Hierarchy: **Site (customer) → Project (real project, with project no.) → Task → Subtask**, and notes can go on **any** level.
+**A simple, self-hosted task manager for security and infra engineers who work across many customers.**
+
+Keep every customer, project and task in one place, see your workload at a glance, and tell your manager what's on your plate this week in one click.
+
+![Dashboard](docs/screenshots/dashboard.png)
+
+## In 30 seconds
+
+- **Organized the way you work:** Site (customer) → Project (with project no.) → Task → Subtask. Notes, screenshots and links can go on any level.
+- **Dashboard:** what's on you vs waiting on others, per site and project, plus overdue and next tasks.
+- **Kanban board per project:** drag cards to change status.
+- **Calendar + week summary:** tasks by due date, and a "how much work this week" report you can copy for your manager.
+- **Make it yours:** your own statuses, board columns, checklist templates, what counts in the week summary, light/dark theme.
+- **Self-hosted and private:** one Docker container, SQLite, no cloud, no CDN, no tracking.
+
+## Quick start
+
+```bash
+git clone https://github.com/Toppy-UwU/TaskDude.git && cd TaskDude
+cp .env.example .env
+sed -i "s|^TASKDUDE_PASSWORD=.*|TASKDUDE_PASSWORD=$(openssl rand -base64 24)|" .env
+grep TASKDUDE_PASSWORD .env      # your login password
+docker compose up -d --build     # then open http://127.0.0.1:8080
+```
+
+Want sample data to click around? Set `TASKDUDE_SEED_DEMO=1` in `.env` before the first start.
+
+## Screenshots
+
+| Kanban board | Task with subtasks and notes |
+|---|---|
+| ![Kanban board](docs/screenshots/board.png) | ![Task drawer](docs/screenshots/task.png) |
+| **Calendar** | **Week summary for your manager** |
+| ![Calendar](docs/screenshots/calendar.png) | ![Week summary](docs/screenshots/week-summary.png) |
+
+<details><summary>Dark mode</summary>
+
+![Calendar in dark mode](docs/screenshots/calendar-dark.png)
+</details>
+
+## Features (full list)
 
 - **Dashboard** (home page): **Simple** mode (default) shows per project how many tasks are **On me** vs **Waiting on others**, plus a done bar, overdue and the next task. **Detailed** mode shows every status. Switch at the top right of the dashboard or in Settings.
   - **Reorder sites** by dragging ⋮⋮ on a site card (the sidebar follows). **Minimize** a site (▾/▸) to a compact `project | on me | waiting` list; Expand all / Minimize all. Saved on the server.
@@ -32,7 +71,7 @@ Third-party code, vendored in `app/static/vendor/` (no CDN): SortableJS 1.15.7 (
 
 Stack: FastAPI + SQLite + vanilla JS. No build step, no CDN, no external calls.
 
-## Run it (Docker)
+## Run it (Docker, in detail)
 
 ```bash
 cp .env.example .env
@@ -116,7 +155,8 @@ All under `/api`, JSON, cookie auth, and writes need the `X-TaskDude: 1` header.
 |---|---|
 | `requirements.lock` | Exact, tested dependency versions (used by the Dockerfile) |
 | `requirements.txt` | Top-level dependencies, for upgrading: install, test, then refresh the lock with `pip freeze` |
-| `demo/` | Offline single-file demo: `python demo/build_demo.py` → `demo/taskdude-demo.html` |
+| `.env.example` | All settings with comments. Copy to `.env` |
+| `docs/screenshots/` | Images used in this README |
 
 ## License
 TaskDude is released under the **MIT License**, see [LICENSE](LICENSE).
