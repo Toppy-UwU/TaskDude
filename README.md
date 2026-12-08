@@ -7,6 +7,9 @@ Hierarchy: **Site (customer) → Project (real project, with project no.) → Ta
 
 - **Dashboard** (home page): **Simple** mode (default) shows per project how many tasks are **On me** vs **Waiting on others**, plus a done bar, overdue and the next task. **Detailed** mode shows every status. Switch at the top right of the dashboard or in Settings.
   - **Reorder sites** by dragging ⋮⋮ on a site card (the sidebar follows). **Minimize** a site (▾/▸) to a compact `project | on me | waiting` list; Expand all / Minimize all. Saved on the server.
+- **Calendar** (sidebar → Calendar): open tasks on their due date, Month or Week view. Drag a task to another day to change its due date. Click a day to pick which week the summary below shows.
+  - **Week summary** for reporting to your manager: how many tasks you have to handle that week, split by status and by site/project, plus overdue, due this week and no due date. **📋 Copy for manager** gives a plain-text version to paste into chat or email.
+  - **What counts is customizable**: toggle statuses on/off right on the page (default: New, To do, Pending), add every **overdue** open task (on by default), and choose which due dates count (any / this week only / this week or none). Week start (Mon/Sun) and showing closed tasks are in Settings.
 - **Summary on every site and project page**: On me / Waiting / Due soon / Overdue / Done, for just that site or project
 - **Kanban board** per project (each card/row has a ▸ ☑ dropdown to tick or add subtasks inline): drag cards between status columns to change status, or up/down to reorder. Works with touch too (long-press to drag). Pick the visible columns with **Columns ▾**. Layout: **Grid** (columns wrap onto new rows, default) or **Row** (one row, scroll sideways). Switch between Board and List per project.
 - **Customization (⚙ Settings)**. Everything here is stored in the DB, no code edits needed:
@@ -104,6 +107,7 @@ Not included (yet): multi-user/roles, MFA, audit log, encryption at rest. If you
 ## API (quick ref)
 All under `/api`, JSON, cookie auth, and writes need the `X-TaskDude: 1` header.
 `GET /tree` · `GET /views/{today|week|attention|overdue}` · `GET /search?q=`
+`GET /calendar?start=YYYY-MM-DD&end=YYYY-MM-DD` (max 62 days) · `GET /week-summary[?start=YYYY-MM-DD]` (any day; snaps to the week start)
 `POST|GET|PATCH|DELETE /sites[/id]`, `/projects[/id]` (POST accepts `template`), `/tasks[/id]`, `/subtasks[/id]`, `/notes[/id]`
 `GET /projects/{id}/export.md` · `GET /export.json`
 
