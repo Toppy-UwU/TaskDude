@@ -12,6 +12,7 @@ Keep every customer, project and task in one place, see your workload at a glanc
 
 - **Organized the way you work:** Site (customer) → Project (with project no.) → Task → Subtask. Notes, screenshots and links can go on any level.
 - **Dashboard:** what's on you vs waiting on others, per site and project, plus overdue and next tasks.
+- **Quick add:** dump many tasks at once from the Dashboard (or press `q`), each with its own project.
 - **Kanban board per project:** drag cards to change status.
 - **Calendar + week summary:** tasks by due date, and a "how much work this week" report you can copy for your manager.
 - **Make it yours:** your own statuses, board columns, checklist templates, what counts in the week summary, light/dark theme.
@@ -47,6 +48,7 @@ Or build the **offline demo** (one HTML file, data resets on reload): `python de
 
 - **Dashboard** (home page): **Simple** mode (default) shows per project how many tasks are **On me** vs **Waiting on others**, plus a done bar, overdue and the next task. **Detailed** mode shows every status. Switch at the top right of the dashboard or in Settings.
   - **Reorder sites** by dragging ⋮⋮ on a site card (the sidebar follows). **Minimize** a site (▾/▸) to a compact `project | on me | waiting` list; Expand all / Minimize all. Saved on the server.
+- **Quick add tasks** (button on the Dashboard, or press `q` anywhere): type as many tasks as you want, one per row, and pick a **project for each row** (or set one for all rows). `Enter` adds a row, pasting several lines makes several tasks (bullets like `-`, `*`, `1.` are removed), an optional due date per row, `Ctrl+Enter` saves. All rows are saved together or not at all.
 - **Calendar** (sidebar → Calendar): open tasks on their due date, Month or Week view. Drag a task to another day to change its due date. Click a day to pick which week the summary below shows.
   - **Week summary** for reporting to your manager: how many tasks you have to handle that week, split by status and by site/project, plus overdue, due this week and no due date. **📋 Copy for manager** gives a plain-text version to paste into chat or email.
   - **What counts is customizable**: toggle statuses on/off right on the page (default: New, To do, Pending), add every **overdue** open task (on by default), and choose which due dates count (any / this week only / this week or none). Week start (Mon/Sun) and showing closed tasks are in Settings.
@@ -64,7 +66,7 @@ Or build the **offline demo** (one HTML file, data resets on reload): `python de
 - **Images in notes** (site, project, task and subtask notes): paste a screenshot (Ctrl+V), drag & drop, or click 📎. Click a thumbnail to view it full size.
 - Export a project to Markdown (for reports and handover), plus a full JSON backup (including your customization)
 - Search across tasks, subtasks, tags, project numbers and notes
-- Shortcuts: `/` search · `n` new task (on a project page) · `Esc` close · `Ctrl+Enter` save note
+- Shortcuts: `/` search · `q` quick add tasks · `n` new task (on a project page) · `Esc` close · `Ctrl+Enter` save note
 
 Upgrading? The DB migrates itself on start: adds `project_no`, the `statuses` / `templates` / `settings` tables with defaults, and renames the v1 statuses `doing` → `in_progress` and `waiting` → `pending`.
 
@@ -148,6 +150,7 @@ Not included (yet): multi-user/roles, MFA, audit log, encryption at rest. If you
 All under `/api`, JSON, cookie auth, and writes need the `X-TaskDude: 1` header.
 `GET /tree` · `GET /views/{today|week|attention|overdue}` · `GET /search?q=`
 `GET /calendar?start=YYYY-MM-DD&end=YYYY-MM-DD` (max 62 days) · `GET /week-summary[?start=YYYY-MM-DD]` (any day; snaps to the week start)
+`POST /tasks/bulk` `{"tasks": [{"title", "project_id", "due_date"?, ...}]}` (1-100, all or nothing)
 `POST|GET|PATCH|DELETE /sites[/id]`, `/projects[/id]` (POST accepts `template`), `/tasks[/id]`, `/subtasks[/id]`, `/notes[/id]`
 `GET /projects/{id}/export.md` · `GET /export.json`
 

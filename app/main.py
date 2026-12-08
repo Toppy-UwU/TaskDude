@@ -656,33 +656,56 @@ def export_project(id_: int):
 
 
 # ---------------------------------------------------------------- tasks
-@app.post("/api/tasks", dependencies=[Depends(require_auth)])
-def create_task(body: TaskIn):
+def _create_task(conn, body: TaskIn) -> int:
+    """Insert one task (+ checklist subtasks) inside the caller's transaction."""
     data = body.model_dump(exclude_unset=True, exclude_none=True)
     tpl_id = data.pop("template_id", None)
     if not data.get("title", "").strip() or not data.get("project_id"):
         raise HTTPException(422, "title and project_id required")
     if "due_date" in data:
         data["due_date"] = _check_date(data["due_date"])
+    if not conn.execute("SELECT 1 FROM projects WHERE id = ?", (data["project_id"],)).fetchone():
+        raise HTTPException(404, "project not found")
+    data.setdefault("status", default_status(conn))
+    status_group(conn, data["status"])
+    subs = []
+    if tpl_id:
+        r = conn.execute("SELECT subtasks FROM templates WHERE id = ?", (tpl_id,)).fetchone()
+        if not r:
+            raise HTTPException(422, "unknown template")
+        subs = json.loads(r[0])
+    if "position" not in data:  # new tasks go to the top of their column
+        data["position"] = conn.execute(
+            "SELECT COALESCE(MIN(position), 1) - 1 FROM tasks WHERE project_id = ? AND status = ?",
+            (data["project_id"], data["status"])).fetchone()[0]
+    tid = _insert(conn, "tasks", data)
+    for j, st in enumerate(subs):
+        _insert(conn, "subtasks", {"task_id": tid, "title": st, "position": j})
+    return tid
+
+
+@app.post("/api/tasks", dependencies=[Depends(require_auth)])
+def create_task(body: TaskIn):
     with db.tx() as conn:
-        if not conn.execute("SELECT 1 FROM projects WHERE id = ?", (data["project_id"],)).fetchone():
-            raise HTTPException(404, "project not found")
-        data.setdefault("status", default_status(conn))
-        status_group(conn, data["status"])
-        subs = []
-        if tpl_id:
-            r = conn.execute("SELECT subtasks FROM templates WHERE id = ?", (tpl_id,)).fetchone()
-            if not r:
-                raise HTTPException(422, "unknown template")
-            subs = json.loads(r[0])
-        if "position" not in data:  # new tasks go to the top of their column
-            data["position"] = conn.execute(
-                "SELECT COALESCE(MIN(position), 1) - 1 FROM tasks WHERE project_id = ? AND status = ?",
-                (data["project_id"], data["status"])).fetchone()[0]
-        tid = _insert(conn, "tasks", data)
-        for j, st in enumerate(subs):
-            _insert(conn, "subtasks", {"task_id": tid, "title": st, "position": j})
-        return {"id": tid}
+        return {"id": _create_task(conn, body)}
+
+
+class BulkTasksIn(BaseModel):
+    tasks: list[TaskIn] = Field(min_length=1, max_length=100)
+
+
+@app.post("/api/tasks/bulk", dependencies=[Depends(require_auth)])
+def create_tasks_bulk(body: BulkTasksIn):
+    """Quick add: many tasks, each to its own project, in one transaction (all or nothing).
+    Inserted last-first so that, as each goes to the top of its column, they end up in the order given."""
+    ids = []
+    with db.tx() as conn:
+        for i in reversed(range(len(body.tasks))):
+            try:
+                ids.append(_create_task(conn, body.tasks[i]))
+            except HTTPException as e:
+                raise HTTPException(e.status_code, f"task {i + 1}: {e.detail}")
+    return {"ids": ids[::-1]}
 
 
 @app.post("/api/tasks/reorder", dependencies=[Depends(require_auth)])

@@ -672,3 +672,22 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 /* links inside notes */
 .note-b a.ext { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
 .note-b a.ext:hover { color: var(--accent-d); }
+
+/* ---------------- quick add (many tasks, each to its own project) */
+.modal-card.qa-card { width: min(780px, 94vw); max-height: 88vh; }
+.qa-hint { margin: -4px 0 0; font-size: 12.5px; }
+.qa-all { flex-direction: row !important; align-items: center; gap: 8px !important; }
+.qa-all select { flex: 1; max-width: 360px; }
+.qa-rows { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; max-height: 52vh; padding: 2px; }
+.qa-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 240px) 140px 28px; gap: 6px; align-items: center; }
+.qa-row .qa-title { font-size: 14px; }
+.qa-row select, .qa-row input { width: 100%; }
+.qa-del { color: var(--dim); }
+.qa-del:hover { color: var(--red); }
+.qa-addrow { align-self: flex-start; }
+.modal-actions .btn:disabled { opacity: .5; cursor: default; }
+@media (max-width: 640px) {
+  .qa-row { grid-template-columns: minmax(0, 1fr) 120px 28px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+  .qa-row .qa-title { grid-column: 1 / -1; }
+  .qa-all { flex-direction: column !important; align-items: stretch; }
+}

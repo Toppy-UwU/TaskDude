@@ -312,6 +312,17 @@
         });
         return { ok: true };
       }
+      if (rawId === 'bulk') { // all or nothing, kept in the order given (mirrors POST /api/tasks/bulk)
+        const list = body.tasks || [];
+        if (!list.length || list.length > 100) err('1 to 100 tasks');
+        list.forEach((t, i) => {
+          if (!(t.title || '').trim() || !t.project_id) err(`task ${i + 1}: title and project_id required`);
+          if (!D.projects.some((p) => p.id === t.project_id)) err(`task ${i + 1}: project not found`);
+          if (t.due_date && !isoOk(t.due_date)) err(`task ${i + 1}: bad date: ${t.due_date}`);
+          if (t.status && !st(t.status)) err(`task ${i + 1}: unknown status: ${t.status}`);
+        });
+        return { ids: list.slice().reverse().map((t) => route('POST', '/tasks', t).id).reverse() };
+      }
       if (method === 'POST') {
         const { template_id: tplId, ...data } = body;
         if (!(data.title || '').trim() || !data.project_id) err('title and project_id required');

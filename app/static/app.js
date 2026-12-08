@@ -378,7 +378,8 @@ async function renderDashboard() {
   $('#main').innerHTML = `
     <header class="page-h"><div><h1>Dashboard</h1>
       <div class="sub">${T.open} open tasks across ${d.sites.length} site${d.sites.length === 1 ? '' : 's'} · ${T.due_soon} due in the next ${d.due_soon_days} days</div></div>
-      <div class="actions"><div class="segctl" role="group" aria-label="Dashboard detail">
+      <div class="actions"><button class="btn primary" data-act="quick-tasks" title="Add several tasks at once, each to its own project ( q )">＋ Quick add tasks</button>
+      <div class="segctl" role="group" aria-label="Dashboard detail">
         <button class="${simple ? 'on' : ''}" data-act="dash-mode" data-mode="simple">Simple</button>
         <button class="${simple ? '' : 'on'}" data-act="dash-mode" data-mode="detailed">Detailed</button></div></div></header>
     ${kpiStrip(T, d.due_soon_days, { linkable: true })}
@@ -951,7 +952,10 @@ function modal(title, bodyHtml, onSubmit, submitLabel = 'Create', danger = false
     const data = Object.fromEntries(new FormData(f).entries());
     try { await onSubmit(data); closeModal(); } catch (_) { /* toast already shown */ }
   });
-  setTimeout(() => { const i = $('input, select', m); if (i) i.focus(); else $('button[type=submit]', m).focus(); }, 30);
+  setTimeout(() => {
+    if (m.contains(document.activeElement)) return; // the caller already focused a field
+    const i = $('input, select', m); if (i) i.focus(); else $('button[type=submit]', m).focus();
+  }, 30);
 }
 function showText(title, text) {
   const m = $('#modal');
@@ -960,6 +964,109 @@ function showText(title, text) {
     <button type="button" class="btn primary" data-act="copy-text">Copy</button></div></div>`;
   m.classList.remove('hidden');
 }
+/* ---- Quick add: many tasks at once, each with its own project */
+const QA_MAX = 100;
+function qaProjectOptions(selected) {
+  return (S.tree.sites || []).map((s) => {
+    const ps = s.projects.filter((p) => p.status !== 'done');
+    return ps.length ? `<optgroup label="${esc(s.name)}">${ps.map((p) => `<option value="${p.id}" ${+selected === p.id ? 'selected' : ''}>${esc(p.name)}${p.project_no ? ` · ${esc(p.project_no)}` : ''}</option>`).join('')}</optgroup>` : '';
+  }).join('');
+}
+const qaRow = (pid, title = '') => `<div class="qa-row">
+    <input class="qa-title" maxlength="300" placeholder="Task title" aria-label="Task title" value="${esc(title)}" autocomplete="off">
+    <select class="qa-proj" aria-label="Project">${qaProjectOptions(pid)}</select>
+    <input class="qa-due" type="date" aria-label="Due date (optional)" title="Due date (optional)">
+    <button type="button" class="icon qa-del" data-act="qa-del" title="Remove this row" aria-label="Remove this row">×</button>
+  </div>`;
+
+function openQuickAdd() {
+  if (!S.tree) return;
+  const all = (S.tree.sites || []).flatMap((s) => s.projects.filter((p) => p.status !== 'done'));
+  if (!all.length) { toast('Create a site and a project first', true); return; }
+  let last = null;
+  try { last = +localStorage.getItem('td_qa_project'); } catch (_) { /* ignore */ }
+  const pid0 = all.some((p) => p.id === last) ? last : all[0].id;
+  modal('Quick add tasks', `
+    <p class="hint qa-hint">One task per row. <b>Enter</b> = new row · paste several lines = several tasks · <b>Ctrl+Enter</b> = save.
+      New tasks start as <b>${esc(stLabel((STATUS_META.find((x) => x.grp === 'me') || STATUS_META[0] || {}).key))}</b>.</p>
+    <label class="qa-all">Project for all rows <select class="qa-allproj"><option value="">Choose to set every row…</option>${qaProjectOptions(null)}</select></label>
+    <div class="qa-rows">${qaRow(pid0)}</div>
+    <button type="button" class="link small qa-addrow" data-act="qa-add">＋ Add row</button>`,
+  async () => {
+    const tasks = [...document.querySelectorAll('#modal .qa-row')].map((r) => ({
+      title: $('.qa-title', r).value.trim(), project_id: +$('.qa-proj', r).value, due_date: $('.qa-due', r).value || undefined,
+    })).filter((t) => t.title);
+    if (!tasks.length) { toast('Type at least one task', true); throw new Error('empty'); }
+    await api('POST', '/tasks/bulk', { tasks });
+    try { localStorage.setItem('td_qa_project', String(tasks[tasks.length - 1].project_id)); } catch (_) { /* ignore */ }
+    const n = new Set(tasks.map((t) => t.project_id)).size;
+    toast(`Added ${tasks.length} task${tasks.length === 1 ? '' : 's'}${n > 1 ? ` to ${n} projects` : ''}`);
+    await refresh();
+  }, 'Add 0 tasks');
+  const f = $('#modal form');
+  f.classList.add('qa-card');
+  const rows = $('.qa-rows', f);
+  const btn = $('button[type=submit]', f);
+  const count = () => {
+    const n = [...rows.querySelectorAll('.qa-title')].filter((i) => i.value.trim()).length;
+    btn.textContent = `Add ${n} task${n === 1 ? '' : 's'}`; btn.disabled = !n;
+  };
+  const addRow = (after, title = '') => {
+    if (rows.children.length >= QA_MAX) { toast(`Up to ${QA_MAX} tasks at a time`, true); return null; }
+    const pid = after ? $('.qa-proj', after).value : pid0;
+    const tmp = document.createElement('div'); tmp.innerHTML = qaRow(pid, title);
+    const row = tmp.firstElementChild;
+    if (after) after.after(row); else rows.append(row);
+    return row;
+  };
+  f.qaAdd = () => { const r = addRow(rows.lastElementChild); if (r) $('.qa-title', r).focus(); count(); };
+  f.qaDel = (row) => {
+    if (rows.children.length === 1) { $('.qa-title', row).value = ''; $('.qa-due', row).value = ''; $('.qa-title', row).focus(); } else {
+      const prev = row.previousElementSibling || row.nextElementSibling; row.remove(); $('.qa-title', prev).focus();
+    }
+    count();
+  };
+  f.addEventListener('input', count);
+  f.addEventListener('change', (e) => {
+    if (!e.target.classList.contains('qa-allproj') || !e.target.value) return;
+    rows.querySelectorAll('.qa-proj').forEach((s) => { s.value = e.target.value; });
+    toast('Project set on every row');
+  });
+  $('.qa-title', rows).focus();
+  f.addEventListener('keydown', (e) => {
+    const t = e.target;
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.stopPropagation(); f.requestSubmit(); return; }
+    if (!t.classList.contains('qa-title')) return;
+    const row = t.closest('.qa-row');
+    if (e.key === 'Enter') {
+      e.preventDefault(); e.stopPropagation();
+      if (!t.value.trim()) return;
+      const next = row.nextElementSibling;
+      if (next && !$('.qa-title', next).value.trim()) { $('.qa-title', next).focus(); return; }
+      const r = addRow(row); if (r) $('.qa-title', r).focus();
+    } else if (e.key === 'Backspace' && !t.value && rows.children.length > 1) {
+      e.preventDefault(); f.qaDel(row);
+    }
+  });
+  f.addEventListener('paste', (e) => {
+    const t = e.target;
+    if (!t.classList.contains('qa-title')) return;
+    const lines = (e.clipboardData ? e.clipboardData.getData('text') : '').split(/\r?\n/)
+      .map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)]|\[[ xX]?\])\s+/, '').trim()).filter(Boolean);
+    if (lines.length < 2) return; // one line: let the browser paste normally
+    e.preventDefault();
+    let row = t.closest('.qa-row');
+    const start = t.value.trim() ? null : row;
+    lines.forEach((line, i) => {
+      if (i === 0 && start) { $('.qa-title', start).value = line.slice(0, 300); return; }
+      const r = addRow(row, line.slice(0, 300)); if (r) row = r;
+    });
+    $('.qa-title', row).focus(); count();
+    toast(`${lines.length} tasks pasted`);
+  });
+  count();
+}
+
 const closeModal = () => { $('#modal').classList.add('hidden'); $('#modal').innerHTML = ''; };
 const askConfirm = (msg, fn) => modal('Are you sure?', `<p class="confirm-msg">${esc(msg)}</p>`, fn, 'Delete', true);
 
@@ -1002,6 +1109,9 @@ const ACTIONS = {
   'dash-mode': async (el) => { await api('PATCH', '/settings', { dashboard_mode: el.dataset.mode }); await refresh(); },
   'view-img': (el) => showImage(el.dataset.src, el.dataset.name),
   nav: (el) => setHash(el.dataset.href),
+  'quick-tasks': () => openQuickAdd(),
+  'qa-add': () => { const f = $('#modal form'); if (f && f.qaAdd) f.qaAdd(); },
+  'qa-del': (el) => { const f = $('#modal form'); if (f && f.qaDel) f.qaDel(el.closest('.qa-row')); },
   'cal-nav': (el) => {
     const dir = +el.dataset.dir; const C = S.cal; const t = todayISO();
     if (!dir) C.anchor = t;
@@ -1207,6 +1317,7 @@ document.addEventListener('keydown', async (e) => {
   if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === '/') { e.preventDefault(); $('#search').focus(); }
   if (e.key === 'n' && $('#quick-add')) { e.preventDefault(); $('#quick-add').focus(); }
+  if (e.key === 'q' && $('#modal').classList.contains('hidden')) { e.preventDefault(); openQuickAdd(); }
 });
 
 /* ------------------------------------------------------------------ login + boot */
