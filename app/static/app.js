@@ -64,13 +64,32 @@ const slug = (s) => String(s).replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 60) || '
 const fileUrl = (id) => (window.TD_FILE_URL ? window.TD_FILE_URL(id) : `/api/files/${id}`);
 const IMG_RE = /!\[([^\]\n]*)\]\(att:(\d+)\)/g;
 
+// Links: only http(s). The text is escaped before this runs, so a URL can't break out of the href attribute.
+const extLink = (url, text) => `<a class="ext" href="${url}" target="_blank" rel="noopener noreferrer nofollow" title="${url}">${text}</a>`;
+function trimUrl(u) {
+  // drop sentence punctuation / closing quotes after a pasted URL, and a ')' with no '(' (e.g. "(see https://x)")
+  for (;;) {
+    const m = u.match(/(?:[.,;:!?'\]]|&quot;|&#39;|&gt;|&lt;)$/);
+    if (m) { u = u.slice(0, -m[0].length); continue; }
+    if (u.endsWith(')') && (u.match(/\(/g) || []).length < (u.match(/\)/g) || []).length) { u = u.slice(0, -1); continue; }
+    return u;
+  }
+}
+
 function md(src) {
-  // tiny safe markdown: ```code blocks```, `inline`, **bold**, newlines. Escape first, then format.
-  return String(src).split('```').map((part, i) => {
+  // tiny safe markdown: ```code blocks```, `inline`, **bold**, links, newlines. Escape first, then format.
+  // Finished pieces (images, code, links) are parked as \0N\0 so later rules don't touch them.
+  return String(src).replace(/\0/g, '').split('```').map((part, i) => {
     if (i % 2) return `<pre><code>${esc(part.replace(/^[\w-]*\n/, '').replace(/\n$/, ''))}</code></pre>`;
+    const keep = [];
+    const hold = (html) => `\0${keep.push(html) - 1}\0`;
     return esc(i ? part.replace(/^\n/, '') : part)
-      .replace(IMG_RE, (_, alt, id) => `<button type="button" class="att" data-act="view-img" data-src="${esc(fileUrl(id))}" data-name="${alt}" title="Open image"><img src="${esc(fileUrl(id))}" alt="${alt}" loading="lazy"></button>`)
-      .replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>');
+      .replace(IMG_RE, (_, alt, id) => hold(`<button type="button" class="att" data-act="view-img" data-src="${esc(fileUrl(id))}" data-name="${alt}" title="Open image"><img src="${esc(fileUrl(id))}" alt="${alt}" loading="lazy"></button>`))
+      .replace(/`([^`\n]+)`/g, (_, c) => hold(`<code>${c}</code>`))
+      .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)\0]+)\)/g, (_, text, url) => hold(extLink(url, text)))
+      .replace(/https?:\/\/(?:(?!&quot;|&#39;|&lt;|&gt;)[^\s<\0])+/g, (m) => { const u = trimUrl(m); return u.length > 8 ? hold(extLink(u, u)) + m.slice(u.length) : m; })
+      .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>')
+      .replace(/\0(\d+)\0/g, (_, n) => keep[n]);
   }).join('');
 }
 
@@ -204,7 +223,7 @@ function notesBlock(notes, key, id, compact) {
       <div class="note-b">${md(n.body)}</div></div>`).join('');
   return `<div class="notes ${compact ? 'compact' : ''}">
     <div class="note-add">
-      <textarea rows="${compact ? 2 : 3}" data-ctrl-enter="add-note" data-owner="${key}:${id}" placeholder="Add a note... paste or drop screenshots here. **bold**, \`code\`, \`\`\`blocks\`\`\`  (Ctrl+Enter)"></textarea>
+      <textarea rows="${compact ? 2 : 3}" data-ctrl-enter="add-note" data-owner="${key}:${id}" placeholder="Add a note... paste or drop screenshots here. **bold**, \`code\`, \`\`\`blocks\`\`\`, links or [text](url)  (Ctrl+Enter)"></textarea>
       <div class="note-previews"></div>
       <div class="note-btns">
         <label class="btn sm ghost attach" title="Attach image (PNG, JPEG, GIF, WEBP, max 10 MB). You can also paste or drag it into the box.">📎 Image
@@ -238,7 +257,8 @@ async function renderSearch(q) {
       const link = n.any_task_id ? `data-act="open-task" data-id="${n.any_task_id}"` : '';
       const href = n.site_id ? `#/site/${n.site_id}` : n.project_id ? `#/project/${n.project_id}` : null;
       const inner = `<div class="note-h"><span>${fmtTs(n.created_at)}</span></div><div class="note-b">${md(n.body)}</div>`;
-      return href ? `<a class="note clickable" href="${href}">${inner}</a>` : `<div class="note clickable" ${link}>${inner}</div>`;
+      // a <div>, not an <a>: a note can now hold its own links, and links can't be nested
+      return `<div class="note clickable" ${href ? `data-act="nav" data-href="${href}"` : link}>${inner}</div>`;
     }).join('') || '<div class="empty">No notes.</div>'}</div>`;
 }
 
@@ -981,6 +1001,7 @@ const ACTIONS = {
   'set-accent': async (el) => { window.TD_applyTheme(null, el.dataset.accent); await api('PATCH', '/settings', { accent: el.dataset.accent }); await refresh(); },
   'dash-mode': async (el) => { await api('PATCH', '/settings', { dashboard_mode: el.dataset.mode }); await refresh(); },
   'view-img': (el) => showImage(el.dataset.src, el.dataset.name),
+  nav: (el) => setHash(el.dataset.href),
   'cal-nav': (el) => {
     const dir = +el.dataset.dir; const C = S.cal; const t = todayISO();
     if (!dir) C.anchor = t;
@@ -1116,6 +1137,7 @@ document.addEventListener('click', async (e) => {
     S.colPicker = false;
     const m = $('.col-menu'); if (m) m.remove();
   }
+  if (e.target.closest('a.ext')) return; // link inside a note: let the browser open it (new tab), don't trigger the row's action
   const a = MEM && e.target.closest('a[href^="#/"]');
   if (a) { e.preventDefault(); setHash(a.getAttribute('href')); return; }
   const el = e.target.closest('[data-act]');

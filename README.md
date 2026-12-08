@@ -20,7 +20,7 @@ Hierarchy: **Site (customer) → Project (real project, with project no.) → Ta
   - Defaults: project view (Board/List), board layout (Grid/Row), dashboard detail (Simple/Detailed), the "due soon" window in days
 - **Appearance**: Light / Dark / System theme (☀/☾ in the sidebar, or Settings) and 6 accent colours. Friendly rounded font (Nunito, bundled, no CDN).
 - Views across all sites: **Today**, **Due in N days**, **Waiting on others**, **Overdue**
-- Timestamped notes with markdown, `inline code` and ```code blocks``` for pasting CLI output
+- Timestamped notes with markdown, `inline code` and ```code blocks``` for pasting CLI output. URLs (`https://...`) and `[text](https://...)` become clickable links that open in a new tab
 - **Images in notes** (site, project, task and subtask notes): paste a screenshot (Ctrl+V), drag & drop, or click 📎. Click a thumbnail to view it full size.
 - Export a project to Markdown (for reports and handover), plus a full JSON backup (including your customization)
 - Search across tasks, subtasks, tags, project numbers and notes
@@ -94,7 +94,7 @@ TASKDUDE_DB=./data/taskdude.db TASKDUDE_PASSWORD='something-long' \
 | Brute force | 5 failed logins per IP per 5 min → HTTP 429 |
 | Session | Random 256-bit token, `HttpOnly`, `SameSite=Strict`, optional `Secure`, 12 h TTL, kept in memory (a restart logs you out) |
 | CSRF | SameSite=Strict, plus every write needs the `X-TaskDude: 1` header (which forces a CORS preflight) |
-| XSS | Strict CSP (`script-src 'self'`, no inline), all user data HTML-escaped, markdown renderer escapes first |
+| XSS | Strict CSP (`script-src 'self'`, no inline), all user data HTML-escaped, markdown renderer escapes first; note links are `http(s)` only, open with `rel="noopener noreferrer"` |
 | SQLi | Parameterized queries only; column names come from a whitelist (Pydantic models) |
 | Headers | CSP, `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, `no-store` on API |
 | Container | Non-root uid 10001, read-only rootfs, `cap_drop: ALL`, `no-new-privileges`, localhost bind |
