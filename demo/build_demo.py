@@ -54,9 +54,9 @@ def inline_js(code: str) -> str:
 
 def build() -> Path:
     html = (STATIC / "index.html").read_text()
-    font = base64.b64encode((STATIC / "vendor" / "fonts" / "nunito-latin-wght.woff2").read_bytes()).decode()
-    css = (STATIC / "style.css").read_text().replace(
-        "/static/vendor/fonts/nunito-latin-wght.woff2", f"data:font/woff2;base64,{font}")
+    css = (STATIC / "style.css").read_text()
+    for f in sorted((STATIC / "vendor" / "fonts").glob("*.woff2")):  # every bundled font becomes a data: URI
+        css = css.replace(f"/static/vendor/fonts/{f.name}", "data:font/woff2;base64," + base64.b64encode(f.read_bytes()).decode())
     payload = json.dumps(snapshot(), ensure_ascii=False).replace("</", "<\\/")  # notes can't close the <script>
 
     def swap(old: str, new: str) -> None:

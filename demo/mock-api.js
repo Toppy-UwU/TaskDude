@@ -16,7 +16,7 @@
   D.templates.forEach((t) => { t.subtasks = JSON.parse(t.subtasks); });
   // keep in sync with DEFAULT_SETTINGS in app/main.py
   D.settings = { default_project_view: 'board', due_soon_days: 7, dashboard_mode: 'simple', board_layout: 'grid', dash_collapsed: [], theme: 'system', accent: 'teal',
-    week_start: 'mon', week_statuses: ['new', 'todo', 'pending'], week_overdue: true, week_scope: 'any', calendar_show_closed: false, ...D.settings };
+    week_start: 'mon', week_statuses: ['new', 'todo', 'pending'], week_overdue: true, week_scope: 'any', calendar_show_closed: false, ui_hidden: [], ...D.settings };
 
   const nowTs = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
   const nextId = (t) => D[t].reduce((m, r) => Math.max(m, r.id), 0) + 1;
@@ -131,15 +131,26 @@
   const siteOf = (t) => byId('sites', byId('projects', t.project_id).site_id);
   const cmpCal = (a, b) => a.due_date.localeCompare(b.due_date) || PO[a.priority] - PO[b.priority] || stPos(a.status) - stPos(b.status) || a.id - b.id;
 
-  function calendar(start, end) {
+  // site_ids=1,3 -> only those sites; site_ids= (empty) -> no sites; absent -> all sites
+  const siteSet = (raw) => {
+    if (raw === null) return null;
+    const ids = raw.split(',').filter(Boolean).map((x) => (/^\d+$/.test(x) ? +x : err(`bad site_ids: ${raw}`)));
+    if (ids.length > 200) err('too many site_ids');
+    return new Set(ids);
+  };
+
+  function calendar(start, end, siteRaw) {
     if (!isoOk(start) || !isoOk(end) || end < start || (new Date(end) - new Date(start)) / 864e5 > 62) err('range must be 0-62 days');
     const show = D.settings.calendar_show_closed;
-    const tasks = D.tasks.filter((t) => t.due_date && t.due_date >= start && t.due_date <= end && !siteOf(t).archived && (show || isOpen(t)));
+    const only = siteSet(siteRaw);
+    const tasks = D.tasks.filter((t) => t.due_date && t.due_date >= start && t.due_date <= end && !siteOf(t).archived && (show || isOpen(t))
+      && (!only || only.has(siteOf(t).id)));
     return { tasks: tasks.map(enrich).sort(cmpCal), today: today(), show_closed: show };
   }
 
-  function weekSummary(start) {
+  function weekSummary(start, siteRaw) {
     if (start && !isoOk(start)) err(`bad start: ${start}`);
+    const only = siteSet(siteRaw);
     const cfg = D.settings; const t0 = today();
     const sel = (cfg.week_statuses || []).filter((k) => st(k));
     const w0 = weekOf(start || t0, cfg.week_start); const w1 = addDays(w0, 6);
@@ -147,7 +158,7 @@
       week_or_none: (t) => !t.due_date || (t.due_date >= w0 && t.due_date <= w1) }[cfg.week_scope] || (() => true);
     const match = (t) => (sel.includes(t.status) && scope(t)) || (cfg.week_overdue && isOpen(t) && t.due_date && t.due_date < t0);
     const site = (t) => siteOf(t); const proj = (t) => byId('projects', t.project_id);
-    const tasks = D.tasks.filter((t) => match(t) && !site(t).archived && proj(t).status !== 'done').map(enrich)
+    const tasks = D.tasks.filter((t) => match(t) && !site(t).archived && proj(t).status !== 'done' && (!only || only.has(site(t).id))).map(enrich)
       .sort((a, b) => bySite(site(a), site(b)) || byName(proj(a), proj(b)) || cmpView(a, b) || a.id - b.id);
     const totals = { total: tasks.length, overdue: 0, due_in_week: 0, no_due: 0, by_status: Object.fromEntries(sts().map((x) => [x.key, 0])) };
     const sites = new Map();
@@ -165,7 +176,8 @@
     });
     const bySiteOut = [...sites.values()].map((s) => ({ ...s, projects: [...s.projects.values()] }));
     return { start: w0, end: w1, today: t0, statuses: sel, overdue_rule: !!cfg.week_overdue, scope: cfg.week_scope, week_start: cfg.week_start,
-      totals, by_site: bySiteOut, tasks };
+      totals, by_site: bySiteOut, tasks,
+      sites: only ? D.sites.filter((x) => only.has(x.id) && !x.archived).sort(bySite).map((x) => ({ id: x.id, name: x.name })) : null };
   }
 
   function route(method, path, body) {
@@ -185,8 +197,8 @@
         templates: D.templates.slice().sort((a, b) => a.position - b.position || a.id - b.id).map((t) => ({ id: t.id, name: t.name, count: t.subtasks.length })) };
     }
     if (res === 'dashboard') return dashboard(params.get('site_id') ? +params.get('site_id') : null);
-    if (res === 'calendar') return calendar(params.get('start'), params.get('end'));
-    if (res === 'week-summary') return weekSummary(params.get('start'));
+    if (res === 'calendar') return calendar(params.get('start'), params.get('end'), params.get('site_ids'));
+    if (res === 'week-summary') return weekSummary(params.get('start'), params.get('site_ids'));
     if (res === 'views') return { tasks: D.tasks.filter(VIEWS[rawId]).map(enrich).sort(cmpView), today: today() };
     if (res === 'search') {
       const q = (params.get('q') || '').trim().toLowerCase();
@@ -207,7 +219,7 @@
         if ('dashboard_mode' in body && !['simple', 'detailed'].includes(body.dashboard_mode)) err('bad dashboard_mode');
         if ('board_layout' in body && !['grid', 'row'].includes(body.board_layout)) err('bad board_layout');
         if ('dash_collapsed' in body && !Array.isArray(body.dash_collapsed)) err('bad dash_collapsed');
-        if ('theme' in body && !['system', 'light', 'dark'].includes(body.theme)) err('bad theme');
+        if ('theme' in body && !['system', 'light', 'dark', 'notebook'].includes(body.theme)) err('bad theme');
         if ('accent' in body && !['teal', 'blue', 'purple', 'pink', 'orange', 'green'].includes(body.accent)) err('bad accent');
         if ('week_start' in body && !['mon', 'sun'].includes(body.week_start)) err('bad week_start');
         if ('week_scope' in body && !['any', 'week', 'week_or_none'].includes(body.week_scope)) err('bad week_scope');
@@ -215,6 +227,8 @@
           if (!Array.isArray(body.week_statuses) || body.week_statuses.length > 30 || !body.week_statuses.every((k) => /^[a-z0-9_]{1,30}$/.test(k))) err('week_statuses must be status keys');
           body.week_statuses = [...new Set(body.week_statuses)];
         }
+        if ('ui_hidden' in body && (!Array.isArray(body.ui_hidden) || body.ui_hidden.length > 200
+          || !body.ui_hidden.every((k) => /^[a-z_]{1,30}\.[a-z_]{1,30}$/.test(k)))) err('bad ui_hidden');
         ['week_overdue', 'calendar_show_closed'].forEach((k) => { if (k in body && typeof body[k] !== 'boolean') err(`bad ${k}`); });
         Object.assign(D.settings, body);
       }
@@ -300,6 +314,10 @@
       return getProject(id);
     }
     if (res === 'tasks') {
+      if (method === 'GET' && !rawId) { // all tasks (Group by page); closed=1 also returns closed ones
+        const withClosed = params.get('closed') === '1';
+        return { tasks: D.tasks.filter((t) => !siteOf(t).archived && (withClosed || isOpen(t))).map(enrich), today: today() };
+      }
       if (rawId === 'reorder') {
         if (!st(body.status)) err(`unknown status: ${body.status}`);
         const ids = body.ids || [];

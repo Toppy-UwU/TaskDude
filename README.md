@@ -15,7 +15,8 @@ Keep every customer, project and task in one place, see your workload at a glanc
 - **Quick add:** dump many tasks at once from the Dashboard (or press `q`), each with its own project.
 - **Kanban board per project:** drag cards to change status.
 - **Calendar + week summary:** tasks by due date, and a "how much work this week" report you can copy for your manager.
-- **Make it yours:** your own statuses, board columns, checklist templates, what counts in the week summary, light/dark theme.
+- **Group by:** see all tasks grouped by site, project, status or tag.
+- **Make it yours:** your own statuses, board columns, checklist templates, what counts in the week summary, show/hide any part of a page, Light / Notebook / Dark themes.
 - **Self-hosted and private:** one Docker container, SQLite, no cloud, no CDN, no tracking.
 
 ## Quick start
@@ -50,7 +51,8 @@ Or build the **offline demo** (one HTML file, data resets on reload): `python de
   - **Reorder sites** by dragging ⋮⋮ on a site card (the sidebar follows). **Minimize** a site (▾/▸) to a compact `project | on me | waiting` list; Expand all / Minimize all. Saved on the server.
 - **Quick add tasks** (button on the Dashboard, or press `q` anywhere): type as many tasks as you want, one per row, and pick a **project for each row** (or set one for all rows). `Enter` adds a row, pasting several lines makes several tasks (bullets like `-`, `*`, `1.` are removed), an optional due date per row, `Ctrl+Enter` saves. All rows are saved together or not at all.
 - **Calendar** (sidebar → Calendar): open tasks on their due date, Month or Week view. Drag a task to another day to change its due date. Click a day to pick which week the summary below shows.
-  - **Week summary** for reporting to your manager: how many tasks you have to handle that week, split by status and by site/project, plus overdue, due this week and no due date. **📋 Copy for manager** gives a plain-text version to paste into chat or email.
+  - **Sites: All ▾** picks which sites the calendar and week summary include (tick / untick, All, None, Only one site). Remembered per browser.
+  - **Week summary** for reporting to your manager: how many tasks you have to handle that week, by status, plus overdue, due this week and no due date, and a table **| Site | Project | No. | Task | Status |**. **📋 Copy for manager** copies it as a real table (pastes as a grid into Outlook, Teams or Word) or as plain `|` text.
   - **What counts is customizable**: toggle statuses on/off right on the page (default: New, To do, Pending), add every **overdue** open task (on by default), and choose which due dates count (any / this week only / this week or none). Week start (Mon/Sun) and showing closed tasks are in Settings.
 - **Summary on every site and project page**: On me / Waiting / Due soon / Overdue / Done, for just that site or project
 - **Kanban board** per project (each card/row has a ▸ ☑ dropdown to tick or add subtasks inline): drag cards between status columns to change status, or up/down to reorder. Works with touch too (long-press to drag). Pick the visible columns with **Columns ▾**. Layout: **Grid** (columns wrap onto new rows, default) or **Row** (one row, scroll sideways). Switch between Board and List per project.
@@ -60,7 +62,9 @@ Or build the **offline demo** (one HTML file, data resets on reload): `python de
   - Per status: show as a **Board** column, show as a **Dashboard** counter
   - **Checklist templates**: add/edit/delete; pick one when adding a task to pre-fill its subtasks
   - Defaults: project view (Board/List), board layout (Grid/Row), dashboard detail (Simple/Detailed), the "due soon" window in days
-- **Appearance**: Light / Dark / System theme (☀/☾ in the sidebar, or Settings) and 6 accent colours. Friendly rounded font (Nunito, bundled, no CDN).
+- **Group by** (sidebar → Group by): all open tasks grouped by **site, project, status or tag**, with an optional second level ("then by"), overdue counts per group, include closed, collapse / expand.
+- **👁 Show / hide** on every page: untick the parts you don't need (summary tiles, workload, site cards, calendar, summary table, notes...) and, on task lists, the site/project line, tags or counts. Saved on the server, so it follows you to other devices.
+- **Appearance**: System / Light / **Notebook** / Dark theme (☀/☾ in the sidebar, or Settings) and 6 accent colours. Notebook is a cozy paper-notebook look: cream ruled paper with a red margin, sepia ink, handwritten headings, highlighter for the active item. Fonts are bundled, no CDN (Nunito; Patrick Hand for Notebook headings).
 - Views across all sites: **Today**, **Due in N days**, **Waiting on others**, **Overdue**
 - Timestamped notes with markdown, `inline code` and ```code blocks``` for pasting CLI output. URLs (`https://...`) and `[text](https://...)` become clickable links that open in a new tab
 - **Images in notes** (site, project, task and subtask notes): paste a screenshot (Ctrl+V), drag & drop, or click 📎. Click a thumbnail to view it full size.
@@ -149,7 +153,8 @@ Not included (yet): multi-user/roles, MFA, audit log, encryption at rest. If you
 ## API (quick ref)
 All under `/api`, JSON, cookie auth, and writes need the `X-TaskDude: 1` header.
 `GET /tree` · `GET /views/{today|week|attention|overdue}` · `GET /search?q=`
-`GET /calendar?start=YYYY-MM-DD&end=YYYY-MM-DD` (max 62 days) · `GET /week-summary[?start=YYYY-MM-DD]` (any day; snaps to the week start)
+`GET /calendar?start=YYYY-MM-DD&end=YYYY-MM-DD[&site_ids=1,3]` (max 62 days) · `GET /week-summary[?start=YYYY-MM-DD][&site_ids=1,3]` (any day; snaps to the week start; `site_ids=` empty = no sites, absent = all)
+`GET /tasks[?closed=1]` (all open tasks, or all tasks, on active sites)
 `POST /tasks/bulk` `{"tasks": [{"title", "project_id", "due_date"?, ...}]}` (1-100, all or nothing)
 `POST|GET|PATCH|DELETE /sites[/id]`, `/projects[/id]` (POST accepts `template`), `/tasks[/id]`, `/subtasks[/id]`, `/notes[/id]`
 `GET /projects/{id}/export.md` · `GET /export.json`

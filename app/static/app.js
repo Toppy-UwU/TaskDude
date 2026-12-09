@@ -166,7 +166,8 @@ function renderSidebar() {
   VIEWS.week[0] = `Due in ${(S.tree.settings || {}).due_soon_days || 7} days`;
   VIEWS.week[1] = 'Open tasks due soon';
   $('#views').innerHTML = `<a class="nav ${S.route.page === 'dashboard' ? 'active' : ''}" href="#/dashboard"><span class="ico">▦</span>Dashboard</a>`
-    + `<a class="nav ${S.route.page === 'calendar' ? 'active' : ''}" href="#/calendar"><span class="ico">▤</span>Calendar</a>` + Object.entries(VIEWS).map(([k, [label, , ico]]) =>
+    + `<a class="nav ${S.route.page === 'calendar' ? 'active' : ''}" href="#/calendar"><span class="ico">▤</span>Calendar</a>`
+    + `<a class="nav ${S.route.page === 'group' ? 'active' : ''}" href="#/group"><span class="ico">☷</span>Group by</a>` + Object.entries(VIEWS).map(([k, [label, , ico]]) =>
     `<a class="nav ${S.route.page === k ? 'active' : ''}" href="#/${k}"><span class="ico">${ico}</span>${label}<span class="count ${k === 'overdue' && c[k] ? 'red' : ''}">${c[k] || 0}</span></a>`).join('');
   $('#tree').innerHTML = S.tree.sites.map((s) => {
     const col = S.collapsed.has(s.id);
@@ -243,7 +244,7 @@ async function renderView(name) {
   const [label, sub] = VIEWS[name];
   const d = await api('GET', `/views/${name}`);
   $('#main').innerHTML = `
-    <header class="page-h"><div><h1>${label}</h1><div class="sub">${sub}</div></div></header>
+    <header class="page-h"><div><h1>${label}</h1><div class="sub">${sub}</div></div><div class="actions">${uiBtn()}</div></header>
     <div class="tlist">${d.tasks.map((t) => taskRow(t, true)).join('') || `<div class="empty big">Nothing here. ${name === 'overdue' ? 'Clean. 🧹' : 'Enjoy it while it lasts.'}</div>`}</div>`;
 }
 
@@ -251,15 +252,15 @@ async function renderSearch(q) {
   $('#search').value = q;
   const d = await api('GET', `/search?q=${encodeURIComponent(q)}`);
   $('#main').innerHTML = `
-    <header class="page-h"><div><h1>Search</h1><div class="sub">“${esc(q)}”: ${d.tasks.length} tasks, ${d.notes.length} notes</div></div></header>
-    <h2>Tasks</h2><div class="tlist">${d.tasks.map((t) => taskRow(t, true)).join('') || '<div class="empty">No tasks.</div>'}</div>
-    <h2>Notes</h2><div class="search-notes">${d.notes.map((n) => {
+    <header class="page-h"><div><h1>Search</h1><div class="sub">“${esc(q)}”: ${d.tasks.length} tasks, ${d.notes.length} notes</div></div><div class="actions">${uiBtn()}</div></header>
+    <div data-ui="tasks"><h2>Tasks</h2><div class="tlist">${d.tasks.map((t) => taskRow(t, true)).join('') || '<div class="empty">No tasks.</div>'}</div></div>
+    <div data-ui="notes"><h2>Notes</h2><div class="search-notes">${d.notes.map((n) => {
       const link = n.any_task_id ? `data-act="open-task" data-id="${n.any_task_id}"` : '';
       const href = n.site_id ? `#/site/${n.site_id}` : n.project_id ? `#/project/${n.project_id}` : null;
       const inner = `<div class="note-h"><span>${fmtTs(n.created_at)}</span></div><div class="note-b">${md(n.body)}</div>`;
       // a <div>, not an <a>: a note can now hold its own links, and links can't be nested
       return `<div class="note clickable" ${href ? `data-act="nav" data-href="${href}"` : link}>${inner}</div>`;
-    }).join('') || '<div class="empty">No notes.</div>'}</div>`;
+    }).join('') || '<div class="empty">No notes.</div>'}</div></div>`;
 }
 
 /* ------------------------------------------------------------------ dashboard */
@@ -378,12 +379,12 @@ async function renderDashboard() {
   $('#main').innerHTML = `
     <header class="page-h"><div><h1>Dashboard</h1>
       <div class="sub">${T.open} open tasks across ${d.sites.length} site${d.sites.length === 1 ? '' : 's'} · ${T.due_soon} due in the next ${d.due_soon_days} days</div></div>
-      <div class="actions"><button class="btn primary" data-act="quick-tasks" title="Add several tasks at once, each to its own project ( q )">＋ Quick add tasks</button>
+      <div class="actions">${uiBtn()}<button class="btn primary" data-ui="quickadd" data-act="quick-tasks" title="Add several tasks at once, each to its own project ( q )">＋ Quick add tasks</button>
       <div class="segctl" role="group" aria-label="Dashboard detail">
         <button class="${simple ? 'on' : ''}" data-act="dash-mode" data-mode="simple">Simple</button>
         <button class="${simple ? '' : 'on'}" data-act="dash-mode" data-mode="detailed">Detailed</button></div></div></header>
-    ${kpiStrip(T, d.due_soon_days, { linkable: true })}
-    <h2>Workload by site (open tasks)</h2>
+    <div data-ui="kpis">${kpiStrip(T, d.due_soon_days, { linkable: true })}</div>
+    <div data-ui="workload"><h2>Workload by site (open tasks)</h2>
     <div class="wl card">${d.sites.map((s) => `
       <a class="wl-row" href="#/site/${s.id}">
         <span class="wl-name">${esc(s.name)}</span>
@@ -393,12 +394,12 @@ async function renderDashboard() {
       </a>`).join('') || '<div class="empty">No sites yet.</div>'}
       <div class="wl-legend">${simple ? '<span><i class="seg g-me"></i>On me</span><span><i class="seg g-other"></i>Waiting on others</span>'
     : STATUS_META.filter((x) => x.grp !== 'closed').map((x) => `<span data-st="${esc(x.key)}"><i class="seg"></i>${esc(x.label)}</span>`).join('')}</div>
-    </div>
-    <div class="h2-row"><h2>Sites</h2>
+    </div></div>
+    <div data-ui="sites"><div class="h2-row"><h2>Sites</h2>
       ${d.sites.length ? `<span class="muted small">Drag ⋮⋮ to reorder</span>
       <button class="link small" data-act="dsite-all" data-open="1">Expand all</button>
       <button class="link small" data-act="dsite-all" data-open="0">Minimize all</button>` : ''}</div>
-    <div class="dash-sites" id="dash-sites">${d.sites.map((s) => siteCard(s, collapsedSet.has(s.id))).join('')}</div>`;
+    <div class="dash-sites" id="dash-sites">${d.sites.map((s) => siteCard(s, collapsedSet.has(s.id))).join('')}</div></div>`;
   if (window.Sortable && $('#dash-sites')) window.Sortable.create($('#dash-sites'), {
     handle: '.dsite-handle', animation: 160, ghostClass: 'drag-ghost',
     onEnd: async (evt) => {
@@ -426,21 +427,21 @@ async function renderSite(id) {
     <header class="page-h">
       <div class="grow"><div class="crumbs">Site</div>
         <input class="h1-input" value="${esc(s.name)}" data-change="field" data-kind="sites" data-id="${id}" data-field="name" aria-label="Site name"></div>
-      <div class="actions"><button class="btn primary" data-act="new-project" data-site="${id}">+ New project</button>
+      <div class="actions">${uiBtn()}<button class="btn primary" data-act="new-project" data-site="${id}">+ New project</button>
         <button class="btn ghost danger" data-act="del-site" data-id="${id}">Delete</button></div>
     </header>
-    <section class="card info-grid">
+    <section class="card info-grid" data-ui="info">
       ${infoField(s, 'Contact', 'contact', '', 'Name, role, phone')}
       ${infoField(s, 'Access method', 'access', '', 'VPN, jump host, on-site...')}
       ${infoField(s, 'Maintenance window', 'maint_window', '', 'e.g. Sat 22:00-02:00')}
       ${infoField(s, 'Credential reference', 'cred_ref', '🔒 Pointer to your vault entry only. Never paste passwords here.', 'vault: customer/admin')}
     </section>
-    <h2>Summary</h2>
-    ${kpiStrip(ds, dash.due_soon_days)}
-    <h2>Projects</h2>
+    <div data-ui="summary"><h2>Summary</h2>
+    ${kpiStrip(ds, dash.due_soon_days)}</div>
+    <div data-ui="projects"><h2>Projects</h2>
     <div class="dprojs site-projs">${ds.projects.map(dashProject).join('')}
-      <button class="pcard add" data-act="new-project" data-site="${id}">+ New project</button></div>
-    ${closedProjects.length ? `<h2>Closed projects</h2>
+      <button class="pcard add" data-act="new-project" data-site="${id}">+ New project</button></div></div>
+    ${closedProjects.length ? `<div data-ui="closed"><h2>Closed projects</h2>
     <div class="proj-grid">${closedProjects.map((p) => `
       <a class="pcard ${p.status}" href="#/project/${p.id}">
         <div class="pc-top"><span class="badge">${esc(p.project_no || 'no project no.')}</span><span class="pstat ${p.status}">${esc((PSTAT.find((x) => x[0] === p.status) || [, p.status])[1])}</span></div>
@@ -448,8 +449,8 @@ async function renderSite(id) {
         <div class="pc-prog">${progress(p.task_done, p.task_total)}</div>
         <div class="pc-due">${p.task_open} open${p.due_date ? ' · ends ' + esc(fmtDate(p.due_date)) : ''}</div>
       </a>`).join('')}
-    </div>` : ''}
-    <h2>Site notes</h2>${notesBlock(s.notes, 'site_id', id)}`;
+    </div></div>` : ''}
+    <div data-ui="notes"><h2>Site notes</h2>${notesBlock(s.notes, 'site_id', id)}</div>`;
 }
 
 function projectView(id) {
@@ -489,7 +490,7 @@ function renderBoard(p) {
   const hidden = STATUS_META.filter((x) => !x.on_board).map((x) => ({ ...x, n: p.tasks.filter((t) => t.status === x.key).length }));
   const orphan = p.tasks.filter((t) => !STATUS_META.some((x) => x.key === t.status));
   return `
-    <div class="board-tools">
+    <div class="board-tools" data-ui="tools">
       <div class="col-picker">
         <button class="btn sm" data-act="toggle-colpicker" aria-expanded="${S.colPicker ? 'true' : 'false'}">Columns ▾</button>
         ${S.colPicker ? `<div class="col-menu">${STATUS_META.map((x) => `
@@ -503,7 +504,7 @@ function renderBoard(p) {
         <button class="${layout === 'row' ? 'on' : ''}" data-act="board-layout" data-layout="row" title="All columns in one row (scroll sideways)">⇆ Row</button></div>
       <span class="muted small">Drag cards between columns to change status, or up/down to reorder.</span>
     </div>
-    <div class="board ${layout}" id="board">${cols.map((c) => {
+    <div class="board ${layout}" id="board" data-ui="tasks">${cols.map((c) => {
       const ts = p.tasks.filter((t) => t.status === c.key);
       return `<section class="bcol" data-st="${esc(c.key)}">
         <header class="bcol-h"><span class="dot"></span><span class="bcol-t">${esc(c.label)}</span><span class="bcol-n">${ts.length}</span>
@@ -544,31 +545,31 @@ async function renderProject(id) {
     <header class="page-h">
       <div class="grow"><div class="crumbs"><a href="#/site/${p.site_id}">${esc(p.site_name)}</a> ›</div>
         <input class="h1-input" value="${esc(p.name)}" data-change="field" data-kind="projects" data-id="${id}" data-field="name" aria-label="Project name"></div>
-      <div class="actions">
+      <div class="actions">${uiBtn()}
         <div class="segctl" role="group" aria-label="View">
           <button class="${view === 'board' ? 'on' : ''}" data-act="set-view" data-view="board" data-id="${id}">▥ Board</button>
           <button class="${view === 'list' ? 'on' : ''}" data-act="set-view" data-view="list" data-id="${id}">☰ List</button></div>
         <button class="btn" data-act="export-md" data-id="${id}" data-name="${esc(p.name)}">Export .md</button>
         <button class="btn ghost danger" data-act="del-project" data-id="${id}">Delete</button></div>
     </header>
-    <section class="meta-row">
+    <section class="meta-row" data-ui="details">
       <label>Project no. <input value="${esc(p.project_no)}" placeholder="PRJ-..." data-change="field" data-kind="projects" data-id="${id}" data-field="project_no"></label>
       <label>Status <select data-change="field" data-kind="projects" data-id="${id}" data-field="status">${opts(PSTAT, p.status)}</select></label>
       <label>Start <input type="date" value="${esc(p.start_date || '')}" data-change="field" data-kind="projects" data-id="${id}" data-field="start_date"></label>
       <label>Due <input type="date" value="${esc(p.due_date || '')}" data-change="field" data-kind="projects" data-id="${id}" data-field="due_date"></label>
       <div class="meta-prog">${progress(done.length, p.tasks.length)}</div>
     </section>
-    ${kpiStrip(projectTotals(p.tasks, (S.tree.settings || {}).due_soon_days || 7), (S.tree.settings || {}).due_soon_days || 7, { compact: true })}
-    <div class="qa-row">
+    <div data-ui="kpis">${kpiStrip(projectTotals(p.tasks, (S.tree.settings || {}).due_soon_days || 7), (S.tree.settings || {}).due_soon_days || 7, { compact: true })}</div>
+    <div class="qa-row" data-ui="add">
       <input id="quick-add" class="quick-add" data-enter="add-task" data-project="${id}" placeholder="+ Add a task and hit Enter   ( n )" autocomplete="off">
       ${tplSelect('qa-tpl')}
     </div>
     ${view === 'board' ? renderBoard(p) : `
-      <div class="board-tools">${expandAllBtn(p)}</div>
-      <div class="tlist">${open.map((t) => taskRow(t, false)).join('') || '<div class="empty">No open tasks.</div>'}</div>
+      <div class="board-tools" data-ui="tools">${expandAllBtn(p)}</div>
+      <div data-ui="tasks"><div class="tlist">${open.map((t) => taskRow(t, false)).join('') || '<div class="empty">No open tasks.</div>'}</div>
       ${done.length ? `<button class="link done-toggle" data-act="toggle-done">${S.showDone ? '▾' : '▸'} Closed (${done.length})</button>
-        ${S.showDone ? `<div class="tlist done-list">${done.map((t) => taskRow(t, false)).join('')}</div>` : ''}` : ''}`}
-    <h2>Project notes</h2>${notesBlock(p.notes, 'project_id', id)}`;
+        ${S.showDone ? `<div class="tlist done-list">${done.map((t) => taskRow(t, false)).join('')}</div>` : ''}` : ''}</div>`}
+    <div data-ui="notes"><h2>Project notes</h2>${notesBlock(p.notes, 'project_id', id)}</div>`;
   if (view === 'board') {
     initBoard(id);
     if ($('#board')) $('#board').scrollLeft = scroll;
@@ -588,8 +589,12 @@ const fmtDay = (s, o) => parseISO(s).toLocaleDateString([], o);
 const rangeLabel = (a, b) => `${fmtDay(a, { day: 'numeric', month: 'short' })} – ${fmtDay(b, { day: 'numeric', month: 'short', year: 'numeric' })}`;
 const SCOPES = [['any', 'Any due date (or none)'], ['week', 'Due this week only'], ['week_or_none', 'Due this week, or no due date']];
 
-S.cal = { mode: 'month', anchor: todayISO() };
-try { if (localStorage.getItem('td_cal_mode') === 'week') S.cal.mode = 'week'; } catch (_) { /* ignore */ }
+S.cal = { mode: 'month', anchor: todayISO(), off: new Set(), menu: false }; // off = sites left out (new sites are in by default)
+try {
+  if (localStorage.getItem('td_cal_mode') === 'week') S.cal.mode = 'week';
+  S.cal.off = new Set(JSON.parse(localStorage.getItem('td_cal_sites_off') || '[]').map(Number));
+} catch (_) { /* ignore */ }
+const saveCalSites = () => { try { localStorage.setItem('td_cal_sites_off', JSON.stringify([...S.cal.off])); } catch (_) { /* ignore */ } };
 
 function calChip(t, today, week) {
   const over = !isClosed(t.status) && t.due_date < today;
@@ -600,28 +605,46 @@ function calChip(t, today, week) {
     ${week ? `<span class="cc-w">${esc(where)}</span><span class="cc-st">${esc(stLabel(t.status))}</span>` : ''}</div>`;
 }
 
-function weekSummaryText(d) {
+// Week summary report: one row per task, | Site | Project | No. | Task | Status |
+const sitesLabel = (d) => (d.sites ? (d.sites.length ? d.sites.map((x) => x.name).join(', ') : 'no sites') : '');
+const statusCell = (t) => stLabel(t.status) + (t.overdue ? ' (overdue)' : '');
+function weekReport(d) {
   const T = d.totals;
   const parts = Object.entries(T.by_status).filter(([, n]) => n).map(([k, n]) => `${stLabel(k)} ${n}`);
   const rule = [d.statuses.map(stLabel).join(', '), d.overdue_rule ? 'overdue open tasks' : ''].filter(Boolean).join(' + ');
-  const out = [`Workload for the week of ${rangeLabel(d.start, d.end)}`, '',
-    `Total: ${T.total} task${T.total === 1 ? '' : 's'} to handle`,
-    parts.length ? `- By status: ${parts.join(' · ')}` : null,
-    `- Overdue: ${T.overdue} · Due this week: ${T.due_in_week}${T.no_due ? ` · No due date: ${T.no_due}` : ''}`];
-  const byProj = {};
-  d.tasks.forEach((t) => { (byProj[t.project_id] = byProj[t.project_id] || []).push(t); });
-  d.by_site.forEach((s) => {
-    out.push('', `${s.name} (${s.count}${s.overdue ? `, ${s.overdue} overdue` : ''})`);
-    s.projects.forEach((p) => {
-      out.push(`  ${p.name}${p.project_no ? ` [${p.project_no}]` : ''}: ${p.count}`);
-      (byProj[p.id] || []).forEach((t) => {
-        const due = t.due_date ? ` (due ${fmtDate(t.due_date)}${t.overdue ? ', OVERDUE' : ''})` : '';
-        out.push(`    - [${stLabel(t.status)}] ${t.title}${due}`);
-      });
-    });
-  });
-  out.push('', `Counted: ${rule || 'nothing (pick statuses in Settings)'}.`);
-  return out.filter((x) => x !== null).join('\n');
+  const title = `Workload, week of ${rangeLabel(d.start, d.end)}${d.sites ? ` · Sites: ${sitesLabel(d)}` : ''}`;
+  const lines = [`Total: ${T.total} task${T.total === 1 ? '' : 's'} to handle · Overdue: ${T.overdue} · Due this week: ${T.due_in_week}${T.no_due ? ` · No due date: ${T.no_due}` : ''}`,
+    parts.length ? `By status: ${parts.join(' · ')}` : ''].filter(Boolean);
+  const cols = ['Site', 'Project', 'No.', 'Task', 'Status'];
+  const cells = d.tasks.map((t) => [t.site_name, t.project_name, t.project_no || '-', t.title, statusCell(t)]);
+  const pipe = (r) => `| ${r.map((c) => String(c).replace(/\|/g, '\\|').replace(/\s*\n\s*/g, ' ')).join(' | ')} |`;
+  const foot = `Counted: ${rule || 'nothing (pick statuses in Settings)'}.`;
+  const text = [title, '', ...lines, '', pipe(cols), pipe(cols.map(() => '---')), ...cells.map(pipe), '', foot].join('\n');
+  // inline styles are fine here: this HTML only goes to the clipboard (email / Teams), never into the page
+  const td = 'border:1px solid #c9ced6;padding:4px 8px;text-align:left;vertical-align:top';
+  const html = `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px"><p><b>${esc(title)}</b></p>${lines.map((l) => `<p style="margin:2px 0">${esc(l)}</p>`).join('')}
+    <table style="border-collapse:collapse;margin-top:8px"><thead><tr>${cols.map((c) => `<th style="${td};background:#eef1f5">${c}</th>`).join('')}</tr></thead>
+    <tbody>${cells.map((r) => `<tr>${r.map((c, i) => `<td style="${td}${i === 2 ? ';white-space:nowrap' : ''}">${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>
+    <p style="color:#667085;font-size:12px">${esc(foot)}</p></div>`;
+  return { title, text, html };
+}
+
+function weekTable(d) {
+  // site / project cells span their rows (the API returns tasks sorted by site, then project)
+  const span = (key) => { const n = {}; d.tasks.forEach((t) => { n[key(t)] = (n[key(t)] || 0) + 1; }); return n; };
+  const nSite = span((t) => t.site_id); const nProj = span((t) => t.project_id);
+  let lastS = null; let lastP = null;
+  const rows = d.tasks.map((t) => {
+    const sCell = t.site_id !== lastS ? `<td class="c-site" rowspan="${nSite[t.site_id]}"><a href="#/site/${t.site_id}">${esc(t.site_name)}</a></td>` : '';
+    const pCell = t.project_id !== lastP || sCell ? `<td class="c-proj" rowspan="${nProj[t.project_id]}"><a href="#/project/${t.project_id}">${esc(t.project_name)}</a></td>
+      <td class="c-no" rowspan="${nProj[t.project_id]}">${esc(t.project_no || '-')}</td>` : '';
+    lastS = t.site_id; lastP = t.project_id;
+    return `<tr class="${t.overdue ? 'over' : ''}">${sCell}${pCell}
+      <td class="c-task" data-act="open-task" data-id="${t.id}"><span class="prio p-${t.priority}"></span>${esc(t.title)}${t.due_date ? ` <span class="c-due">${esc(fmtDate(t.due_date))}</span>` : ''}</td>
+      <td class="c-st" data-act="open-task" data-id="${t.id}"><span class="st-pill" data-st="${esc(t.status)}">${esc(stLabel(t.status))}</span>${t.overdue ? '<span class="c-over">overdue</span>' : ''}</td></tr>`;
+  }).join('');
+  return `<div class="card ws-table-wrap"><table class="ws-table"><thead><tr><th>Site</th><th>Project</th><th>No.</th><th>Task</th><th>Status</th></tr></thead>
+    <tbody>${rows}</tbody></table></div>`;
 }
 
 function weekSummary(d) {
@@ -629,30 +652,23 @@ function weekSummary(d) {
   const sel = new Set(d.statuses);
   const tile = (cls, n, label, title) => `<div class="kpi ${cls} ${n ? '' : 'zero'}" title="${esc(title || '')}"><b>${n}</b><span>${label}</span></div>`;
   return `
-    <div class="h2-row"><h2>Week summary · ${esc(rangeLabel(d.start, d.end))}</h2>
+    <div class="h2-row"><h2>Week summary · ${esc(rangeLabel(d.start, d.end))}${d.sites ? ` · ${esc(sitesLabel(d))}` : ''}</h2>
       <button class="btn sm primary" data-act="week-copy" title="Plain-text summary you can paste into chat or email">📋 Copy for manager</button></div>
-    <section class="card ws-rules">
+    <section class="card ws-rules" data-ui="wsrules">
       <span class="lbl">Count</span>
       ${STATUS_META.filter((x) => x.grp !== 'closed').map((x) => `<button class="pill ${sel.has(x.key) ? 'on' : ''}" data-st="${esc(x.key)}" data-act="week-st" data-key="${esc(x.key)}" aria-pressed="${sel.has(x.key)}"><span class="dot"></span>${esc(x.label)}</button>`).join('')}
       <button class="pill p-over ${d.overdue_rule ? 'on' : ''}" data-act="week-over" aria-pressed="${d.overdue_rule}" title="Any open task past its due date, whatever its status">⏰ + Overdue</button>
       <label class="ws-scope">due <select data-change="setting" data-field="week_scope" aria-label="Which due dates count">${opts(SCOPES, d.scope)}</select></label>
       <a class="link small" href="#/settings">More in Settings…</a>
     </section>
-    <section class="kpis">
+    <section class="kpis" data-ui="wskpis">
       ${tile('k-total', T.total, 'To handle', 'Tasks matching the rules above, for this week')}
       ${tile('k-over', T.overdue, 'Overdue', 'Open and past the due date')}
       ${tile('k-week', T.due_in_week, 'Due this week')}
       ${tile('', T.no_due, 'No due date')}
       ${Object.entries(T.by_status).filter(([, n]) => n).map(([k, n]) => `<div class="kpi" data-st="${esc(k)}"><b>${n}</b><span>${esc(stLabel(k))}</span></div>`).join('')}
     </section>
-    ${d.by_site.length ? `<h2>By site / project</h2>
-    <div class="card ws-sites">${d.by_site.map((s) => `
-      <a class="ws-row site" href="#/site/${s.id}"><span>${esc(s.name)}</span><span class="ws-n">${s.count}</span><span class="ws-o">${s.overdue ? `${s.overdue} overdue` : ''}</span></a>
-      ${s.projects.map((p) => `<a class="ws-row proj" href="#/project/${p.id}"><span>${esc(p.name)}${p.project_no ? ` <span class="pno">${esc(p.project_no)}</span>` : ''}</span>
-        <span class="ws-n">${p.count}</span><span class="ws-o">${p.overdue ? `${p.overdue} overdue` : ''}</span></a>`).join('')}`).join('')}
-    </div>
-    <h2>Tasks</h2>
-    <div class="tlist">${d.tasks.map((t) => taskRow(t, true)).join('')}</div>`
+    ${d.tasks.length ? `<div data-ui="wstable"><h2>Tasks this week</h2>${weekTable(d)}</div>`
     : `<div class="empty big">Nothing to report for this week. ${d.statuses.length || d.overdue_rule ? '' : 'Pick at least one status above.'}</div>`}`;
 }
 
@@ -672,7 +688,10 @@ async function renderCalendar() {
     g1 = addDays(weekStartOf(last, ws), 6);
     title = a.toLocaleDateString([], { month: 'long', year: 'numeric' });
   }
-  const [cal, sum] = await Promise.all([api('GET', `/calendar?start=${g0}&end=${g1}`), api('GET', `/week-summary?start=${wk0}`)]);
+  const sites = S.tree.sites || [];
+  const inc = sites.filter((s) => !C.off.has(s.id));
+  const sq = inc.length === sites.length ? '' : `&site_ids=${inc.map((s) => s.id).join(',')}`; // empty list = no sites
+  const [cal, sum] = await Promise.all([api('GET', `/calendar?start=${g0}&end=${g1}${sq}`), api('GET', `/week-summary?start=${wk0}${sq}`)]);
   S.weekSum = sum;
   const byDay = {};
   cal.tasks.forEach((t) => { (byDay[t.due_date] = byDay[t.due_date] || []).push(t); });
@@ -694,8 +713,17 @@ async function renderCalendar() {
   }).join('');
   $('#main').innerHTML = `
     <header class="page-h"><div><h1>Calendar</h1>
-      <div class="sub">Open tasks by due date${cal.show_closed ? ' (closed shown too)' : ''}. Drag a task to another day to change its due date.</div></div></header>
+      <div class="sub">Open tasks by due date${cal.show_closed ? ' (closed shown too)' : ''}. Drag a task to another day to change its due date.</div></div>
+      <div class="actions">${uiBtn()}</div></header>
     <div class="cal-tools">
+      <div class="ui-pick site-pick" data-ui="sitepick">
+        <button class="btn sm ${inc.length === sites.length ? '' : 'on'}" data-act="ui-menu" data-menu="sites" aria-expanded="${C.menu}" title="Choose which sites the calendar and week summary include">
+          Sites: ${esc(inc.length === sites.length ? 'All' : !inc.length ? 'None' : inc.length === 1 ? inc[0].name : `${inc.length} of ${sites.length}`)} ▾</button>
+        <div class="ui-menu" ${C.menu ? '' : 'hidden'}><div class="ui-menu-h">Include in calendar and week summary</div>
+          ${sites.map((s) => `<label class="chk"><input type="checkbox" ${C.off.has(s.id) ? '' : 'checked'} data-change="cal-site-toggle" data-id="${s.id}">${esc(s.name)}</label>`).join('')}
+          <div class="pick-all"><button class="link small" data-act="cal-sites" data-on="1">All</button><button class="link small" data-act="cal-sites" data-on="0">None</button>
+            ${sites.length > 1 ? `<span class="muted small">Only:</span>${sites.map((s) => `<button class="link small" data-act="cal-sites-only" data-id="${s.id}">${esc(s.name)}</button>`).join('')}` : ''}</div>
+        </div></div>
       <div class="segctl" role="group" aria-label="Navigate">
         <button data-act="cal-nav" data-dir="-1" title="Previous">‹</button>
         <button data-act="cal-nav" data-dir="0">Today</button>
@@ -705,7 +733,7 @@ async function renderCalendar() {
         <button class="${C.mode === 'week' ? '' : 'on'}" data-act="cal-mode" data-mode="month">Month</button>
         <button class="${C.mode === 'week' ? 'on' : ''}" data-act="cal-mode" data-mode="week">Week</button></div>
     </div>
-    <div class="cal ${C.mode === 'week' ? 'week' : 'month'}" id="cal">
+    <div class="cal ${C.mode === 'week' ? 'week' : 'month'}" id="cal" data-ui="cal">
       ${dayNames(ws).map((n) => `<div class="cal-hd">${n}</div>`).join('')}${cells}</div>
     ${weekSummary(sum)}`;
   if (window.Sortable) document.querySelectorAll('#cal .cal-list').forEach((el) => window.Sortable.create(el, {
@@ -719,23 +747,147 @@ async function renderCalendar() {
   }));
 }
 
+/* ------------------------------------------------------------------ show / hide parts of each page */
+// Every page lists the parts people can switch off. A part is an element with data-ui="<name>" in #main,
+// or a detail of task rows (where / tags / counts) switched off with a uih-<name> class on #main.
+// Saved in settings.ui_hidden as "<page>.<name>", so it follows you to other devices.
+const ROW_PARTS = [['where', 'Site › project under each task'], ['tags', 'Tags on tasks'], ['counts', 'Subtask / note counts on tasks']];
+const UI_PARTS = {
+  dashboard: [['quickadd', 'Quick add button'], ['kpis', 'Summary tiles'], ['workload', 'Workload by site'], ['sites', 'Site cards']],
+  calendar: [['sitepick', 'Site focus picker'], ['cal', 'Calendar'], ['wsrules', 'Week summary: counting rules'], ['wskpis', 'Week summary: numbers'],
+    ['wstable', 'Week summary: task table']],
+  group: [['tools', 'Grouping controls'], ...ROW_PARTS],
+  site: [['info', 'Site info (contact, access…)'], ['summary', 'Summary tiles'], ['projects', 'Projects'], ['closed', 'Closed projects'], ['notes', 'Site notes']],
+  project: [['details', 'Project details'], ['kpis', 'Summary tiles'], ['add', 'Add-task box'], ['tools', 'Board / list tools'], ['tasks', 'Board / list'],
+    ['notes', 'Project notes'], ROW_PARTS[1], ROW_PARTS[2]],
+  search: [['tasks', 'Tasks'], ['notes', 'Notes'], ...ROW_PARTS],
+  settings: [['appearance', 'Appearance'], ['statuses', 'Task statuses'], ['templates', 'Checklist templates'], ['general', 'General'], ['week', 'Calendar & week summary']],
+};
+const uiParts = (page) => UI_PARTS[page] || (VIEWS[page] ? ROW_PARTS : []);
+const uiOff = (page) => new Set(((S.tree && S.tree.settings) || {}).ui_hidden ? S.tree.settings.ui_hidden
+  .filter((k) => k.startsWith(page + '.')).map((k) => k.slice(page.length + 1)) : []);
+
+function uiBtn() {
+  const page = S.route.page; const parts = uiParts(page);
+  if (!parts.length) return '';
+  const off = uiOff(page);
+  return `<div class="ui-pick"><button class="btn sm ghost" data-act="ui-menu" aria-expanded="false" title="Choose what this page shows">👁 Show / hide${off.size ? ` <span class="ui-n">${off.size} hidden</span>` : ''}</button>
+    <div class="ui-menu" hidden><div class="ui-menu-h">Show on this page</div>
+      ${parts.map(([k, label]) => `<label class="chk"><input type="checkbox" ${off.has(k) ? '' : 'checked'} data-change="ui-toggle" data-key="${k}">${esc(label)}</label>`).join('')}
+      <button class="link small" data-act="ui-all">Show everything</button></div></div>`;
+}
+
+function applyUi() {
+  const m = $('#main'); const off = uiOff(S.route.page);
+  [...m.classList].filter((c) => c.startsWith('uih-')).forEach((c) => m.classList.remove(c));
+  off.forEach((k) => m.classList.add('uih-' + k));
+  m.querySelectorAll('[data-ui]').forEach((el) => {
+    const hide = off.has(el.dataset.ui);
+    el.classList.toggle('ui-hidden', hide);
+    if (el.tagName === 'H2') { // a heading owns what follows it, up to the next heading
+      for (let n = el.nextElementSibling; n && n.tagName !== 'H2' && !n.dataset.ui; n = n.nextElementSibling) n.classList.toggle('ui-hidden', hide);
+    }
+  });
+  const n = $('.ui-pick:not(.site-pick) .btn', m);
+  if (n) n.innerHTML = `👁 Show / hide${off.size ? ` <span class="ui-n">${off.size} hidden</span>` : ''}`;
+}
+
+async function saveUi(page, off) {
+  const keep = ((S.tree.settings || {}).ui_hidden || []).filter((k) => !k.startsWith(page + '.'));
+  const list = [...keep, ...[...off].map((k) => `${page}.${k}`)];
+  S.tree.settings.ui_hidden = list;
+  applyUi();
+  try { await api('PATCH', '/settings', { ui_hidden: list }); } catch (_) { /* toast shown */ }
+}
+
+/* ------------------------------------------------------------------ group by: site / project / status / tag */
+const GROUP_BY = [['site', 'Site'], ['project', 'Project'], ['status', 'Status'], ['tag', 'Tag']];
+S.grp = { by: 'site', then: '', closed: false };
+try { Object.assign(S.grp, JSON.parse(localStorage.getItem('td_group') || '{}')); } catch (_) { /* ignore */ }
+S.grpCollapsed = new Set();
+const saveGrp = () => { try { localStorage.setItem('td_group', JSON.stringify(S.grp)); } catch (_) { /* ignore */ } };
+
+function groupKeys(t, by) {
+  // -> [[id, label, sortKey, extra]] ; a task with several tags is in each tag's group
+  const siteIdx = (id) => { const i = (S.tree.sites || []).findIndex((s) => s.id === id); return i < 0 ? 999 : i; };
+  if (by === 'site') return [[`s${t.site_id}`, t.site_name, [siteIdx(t.site_id)]]];
+  if (by === 'project') return [[`p${t.project_id}`, t.project_name, [siteIdx(t.site_id), t.project_name.toLowerCase()], { where: t.site_name, no: t.project_no }]];
+  if (by === 'status') return [[`t${t.status}`, stLabel(t.status), [STATUS_META.findIndex((x) => x.key === t.status)], { st: t.status }]];
+  const tags = tagList(t.tags);
+  return tags.length ? tags.map((x) => [`g${x.toLowerCase()}`, x, [0, x.toLowerCase()]]) : [['g', 'No tag', [1, '']]];
+}
+
+function groupTasks(tasks, by) {
+  const map = new Map();
+  tasks.forEach((t) => groupKeys(t, by).forEach(([id, label, sort, extra]) => {
+    if (!map.has(id)) map.set(id, { id, label, sort, extra: extra || {}, tasks: [] });
+    map.get(id).tasks.push(t);
+  }));
+  const cmp = (a, b) => { for (let i = 0; i < Math.max(a.length, b.length); i++) { if (a[i] < b[i]) return -1; if (a[i] > b[i]) return 1; } return 0; };
+  return [...map.values()].sort((a, b) => cmp(a.sort, b.sort) || a.label.localeCompare(b.label));
+}
+
+function groupBlock(g, path, level, then, today) {
+  const over = g.tasks.filter((t) => !isClosed(t.status) && t.due_date && t.due_date < today).length;
+  const key = path + '/' + g.id;
+  const closed = S.grpCollapsed.has(key);
+  const head = `<button class="grp-h l${level}" data-act="grp-toggle" data-key="${esc(key)}" aria-expanded="${!closed}">
+      <span class="caret">${closed ? '▸' : '▾'}</span>${g.extra.st ? `<span class="dot" data-st="${esc(g.extra.st)}"></span>` : ''}
+      <span class="grp-name">${esc(g.label)}</span>${g.extra.no ? `<span class="pno">${esc(g.extra.no)}</span>` : ''}
+      ${g.extra.where ? `<span class="grp-where">${esc(g.extra.where)}</span>` : ''}
+      <span class="grp-n">${g.tasks.length}</span>${over ? `<span class="grp-over">${over} overdue</span>` : ''}</button>`;
+  if (closed) return `<section class="grp l${level}">${head}</section>`;
+  const body = then
+    ? groupTasks(g.tasks, then).map((sg) => groupBlock(sg, key, level + 1, '', today)).join('')
+    : `<div class="tlist">${g.tasks.map((t) => taskRow(t, true)).join('')}</div>`;
+  return `<section class="grp l${level}">${head}<div class="grp-b">${body}</div></section>`;
+}
+
+async function renderGroup() {
+  const G = S.grp;
+  if (!GROUP_BY.some(([k]) => k === G.by)) G.by = 'site';
+  if (G.then === G.by || (G.then && !GROUP_BY.some(([k]) => k === G.then))) G.then = '';
+  const d = await api('GET', `/tasks?closed=${G.closed ? 1 : 0}`);
+  const today = todayISO();
+  const PO = { crit: 0, high: 1, med: 2, low: 3 };
+  const tasks = d.tasks.slice().sort((a, b) => (!a.due_date - !b.due_date) || (a.due_date || '').localeCompare(b.due_date || '') || PO[a.priority] - PO[b.priority] || a.id - b.id);
+  const groups = groupTasks(tasks, G.by);
+  const label = (k) => (GROUP_BY.find((x) => x[0] === k) || [, ''])[1].toLowerCase();
+  const multiTag = (G.by === 'tag' || G.then === 'tag') && tasks.some((t) => tagList(t.tags).length > 1);
+  $('#main').innerHTML = `
+    <header class="page-h"><div><h1>Group by</h1>
+      <div class="sub">${tasks.length} ${G.closed ? '' : 'open '}task${tasks.length === 1 ? '' : 's'} by ${label(G.by)}${G.then ? ` then ${label(G.then)}` : ''}${multiTag ? ' · a task with several tags shows under each tag' : ''}</div></div>
+      <div class="actions">${uiBtn()}</div></header>
+    <div class="grp-tools" data-ui="tools">
+      <span class="lbl">Group by</span>
+      <div class="segctl" role="group" aria-label="Group by">${GROUP_BY.map(([k, l]) => `<button class="${G.by === k ? 'on' : ''}" data-act="grp-by" data-key="${k}">${l}</button>`).join('')}</div>
+      <label class="grp-then">then by <select data-change="grp-then" aria-label="Then group by"><option value="">nothing</option>${GROUP_BY.filter(([k]) => k !== G.by).map(([k, l]) => `<option value="${k}" ${G.then === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="chk"><input type="checkbox" ${G.closed ? 'checked' : ''} data-change="grp-closed">Include closed tasks</label>
+      <span class="grow"></span>
+      <button class="link small" data-act="grp-all" data-open="1">Expand all</button>
+      <button class="link small" data-act="grp-all" data-open="0">Collapse all</button>
+    </div>
+    <div class="grp-list">${groups.map((g) => groupBlock(g, G.by + (G.then ? '+' + G.then : ''), 1, G.then, today)).join('')
+      || `<div class="empty big">No ${G.closed ? '' : 'open '}tasks.</div>`}</div>`;
+}
+
 /* ------------------------------------------------------------------ settings */
 async function renderSettings() {
   const [sts, tpls] = await Promise.all([api('GET', '/statuses'), api('GET', '/templates')]);
   const cfg = S.tree.settings || {};
   $('#main').innerHTML = `
-    <header class="page-h"><div><h1>Settings</h1><div class="sub">Make TaskDude fit how you work. Changes save automatically.</div></div></header>
+    <header class="page-h"><div><h1>Settings</h1><div class="sub">Make TaskDude fit how you work. Changes save automatically.</div></div><div class="actions">${uiBtn()}</div></header>
 
-    <h2>Appearance</h2>
+    <h2 data-ui="appearance">Appearance</h2>
     <section class="card appear">
       <div class="ap-row"><span class="ap-l">Theme</span>
-        <div class="segctl" role="group" aria-label="Theme">${[['system', '🖥 System'], ['light', '☀ Light'], ['dark', '☾ Dark']].map(([k, l]) =>
+        <div class="segctl" role="group" aria-label="Theme">${[['system', '🖥 System'], ['light', '☀ Light'], ['notebook', '📓 Notebook'], ['dark', '☾ Dark']].map(([k, l]) =>
           `<button class="${(cfg.theme || 'system') === k ? 'on' : ''}" data-act="set-theme" data-theme="${k}">${l}</button>`).join('')}</div></div>
       <div class="ap-row"><span class="ap-l">Accent colour</span>
         <div class="swatches">${ACCENTS.map(([k, l]) => `<button class="sw sw-${k} ${(cfg.accent || 'teal') === k ? 'on' : ''}" data-act="set-accent" data-accent="${k}" title="${l}" aria-label="${l}"></button>`).join('')}</div></div>
     </section>
 
-    <h2>Task statuses</h2>
+    <h2 data-ui="statuses">Task statuses</h2>
     <section class="card st-card">
       <div class="st-row st-head"><span></span><span>Colour</span><span>Name</span><span>Group</span><span>Board</span><span>Dashboard</span><span>Tasks</span><span></span></div>
       <div id="st-list">${sts.map((x) => `
@@ -760,7 +912,7 @@ async function renderSettings() {
         <b>Board</b> = shown as a column, <b>Dashboard</b> = shown as a counter.</p>
     </section>
 
-    <h2>Checklist templates</h2>
+    <h2 data-ui="templates">Checklist templates</h2>
     <div class="tpl-grid">${tpls.map((t) => `
       <section class="card tpl">
         <div class="tpl-h"><input value="${esc(t.name)}" maxlength="100" data-change="tpl-name" data-id="${t.id}" aria-label="Template name">
@@ -771,7 +923,7 @@ async function renderSettings() {
       <button class="card tpl add" data-act="tpl-add">+ New template</button>
     </div>
 
-    <h2>General</h2>
+    <h2 data-ui="general">General</h2>
     <section class="card gen">
       <label>Default project view <select data-change="setting" data-field="default_project_view">${opts([['board', 'Board (Kanban)'], ['list', 'List']], cfg.default_project_view)}</select></label>
       <label>Board layout <select data-change="setting" data-field="board_layout">${opts([['grid', 'Grid: columns wrap to new rows'], ['row', 'Single row: scroll sideways']], cfg.board_layout)}</select></label>
@@ -779,7 +931,7 @@ async function renderSettings() {
       <label>“Due soon” window (days) <input type="number" min="1" max="90" value="${esc(cfg.due_soon_days)}" data-change="setting" data-field="due_soon_days"></label>
     </section>
 
-    <h2>Calendar &amp; week summary</h2>
+    <h2 data-ui="week">Calendar &amp; week summary</h2>
     <section class="card wk-set">
       <div class="gen">
         <label>Week starts on <select data-change="setting" data-field="week_start">${opts([['mon', 'Monday'], ['sun', 'Sunday']], cfg.week_start)}</select></label>
@@ -859,6 +1011,7 @@ async function renderMain() {
   try {
     if (r.page === 'dashboard') await renderDashboard();
     else if (r.page === 'calendar') await renderCalendar();
+    else if (r.page === 'group') await renderGroup();
     else if (VIEWS[r.page]) await renderView(r.page);
     else if (r.page === 'site') await renderSite(r.id);
     else if (r.page === 'project') await renderProject(r.id);
@@ -869,6 +1022,7 @@ async function renderMain() {
     if (e.message !== 'login required') $('#main').innerHTML = `<div class="empty big">Not found or error: ${esc(e.message)}</div>`;
   }
   paint($('#main'));
+  applyUi();
 }
 
 async function render() {
@@ -972,11 +1126,11 @@ function qaProjectOptions(selected) {
     return ps.length ? `<optgroup label="${esc(s.name)}">${ps.map((p) => `<option value="${p.id}" ${+selected === p.id ? 'selected' : ''}>${esc(p.name)}${p.project_no ? ` · ${esc(p.project_no)}` : ''}</option>`).join('')}</optgroup>` : '';
   }).join('');
 }
-const qaRow = (pid, title = '') => `<div class="qa-row">
-    <input class="qa-title" maxlength="300" placeholder="Task title" aria-label="Task title" value="${esc(title)}" autocomplete="off">
-    <select class="qa-proj" aria-label="Project">${qaProjectOptions(pid)}</select>
-    <input class="qa-due" type="date" aria-label="Due date (optional)" title="Due date (optional)">
-    <button type="button" class="icon qa-del" data-act="qa-del" title="Remove this row" aria-label="Remove this row">×</button>
+const qaRow = (pid, title = '') => `<div class="qk-row">
+    <input class="qk-title" maxlength="300" placeholder="Task title" aria-label="Task title" value="${esc(title)}" autocomplete="off">
+    <select class="qk-proj" aria-label="Project">${qaProjectOptions(pid)}</select>
+    <input class="qk-due" type="date" aria-label="Due date (optional)" title="Due date (optional)">
+    <button type="button" class="icon qk-del" data-act="qk-del" title="Remove this row" aria-label="Remove this row">×</button>
   </div>`;
 
 function openQuickAdd() {
@@ -987,14 +1141,14 @@ function openQuickAdd() {
   try { last = +localStorage.getItem('td_qa_project'); } catch (_) { /* ignore */ }
   const pid0 = all.some((p) => p.id === last) ? last : all[0].id;
   modal('Quick add tasks', `
-    <p class="hint qa-hint">One task per row. <b>Enter</b> = new row · paste several lines = several tasks · <b>Ctrl+Enter</b> = save.
+    <p class="hint qk-hint">One task per row. <b>Enter</b> = new row · paste several lines = several tasks · <b>Ctrl+Enter</b> = save.
       New tasks start as <b>${esc(stLabel((STATUS_META.find((x) => x.grp === 'me') || STATUS_META[0] || {}).key))}</b>.</p>
-    <label class="qa-all">Project for all rows <select class="qa-allproj"><option value="">Choose to set every row…</option>${qaProjectOptions(null)}</select></label>
-    <div class="qa-rows">${qaRow(pid0)}</div>
-    <button type="button" class="link small qa-addrow" data-act="qa-add">＋ Add row</button>`,
+    <label class="qk-all">Project for all rows <select class="qk-allproj"><option value="">Choose to set every row…</option>${qaProjectOptions(null)}</select></label>
+    <div class="qk-rows">${qaRow(pid0)}</div>
+    <button type="button" class="link small qk-addrow" data-act="qk-add">＋ Add row</button>`,
   async () => {
-    const tasks = [...document.querySelectorAll('#modal .qa-row')].map((r) => ({
-      title: $('.qa-title', r).value.trim(), project_id: +$('.qa-proj', r).value, due_date: $('.qa-due', r).value || undefined,
+    const tasks = [...document.querySelectorAll('#modal .qk-row')].map((r) => ({
+      title: $('.qk-title', r).value.trim(), project_id: +$('.qk-proj', r).value, due_date: $('.qk-due', r).value || undefined,
     })).filter((t) => t.title);
     if (!tasks.length) { toast('Type at least one task', true); throw new Error('empty'); }
     await api('POST', '/tasks/bulk', { tasks });
@@ -1004,64 +1158,64 @@ function openQuickAdd() {
     await refresh();
   }, 'Add 0 tasks');
   const f = $('#modal form');
-  f.classList.add('qa-card');
-  const rows = $('.qa-rows', f);
+  f.classList.add('qk-card');
+  const rows = $('.qk-rows', f);
   const btn = $('button[type=submit]', f);
   const count = () => {
-    const n = [...rows.querySelectorAll('.qa-title')].filter((i) => i.value.trim()).length;
+    const n = [...rows.querySelectorAll('.qk-title')].filter((i) => i.value.trim()).length;
     btn.textContent = `Add ${n} task${n === 1 ? '' : 's'}`; btn.disabled = !n;
   };
   const addRow = (after, title = '') => {
     if (rows.children.length >= QA_MAX) { toast(`Up to ${QA_MAX} tasks at a time`, true); return null; }
-    const pid = after ? $('.qa-proj', after).value : pid0;
+    const pid = after ? $('.qk-proj', after).value : pid0;
     const tmp = document.createElement('div'); tmp.innerHTML = qaRow(pid, title);
     const row = tmp.firstElementChild;
     if (after) after.after(row); else rows.append(row);
     return row;
   };
-  f.qaAdd = () => { const r = addRow(rows.lastElementChild); if (r) $('.qa-title', r).focus(); count(); };
+  f.qaAdd = () => { const r = addRow(rows.lastElementChild); if (r) $('.qk-title', r).focus(); count(); };
   f.qaDel = (row) => {
-    if (rows.children.length === 1) { $('.qa-title', row).value = ''; $('.qa-due', row).value = ''; $('.qa-title', row).focus(); } else {
-      const prev = row.previousElementSibling || row.nextElementSibling; row.remove(); $('.qa-title', prev).focus();
+    if (rows.children.length === 1) { $('.qk-title', row).value = ''; $('.qk-due', row).value = ''; $('.qk-title', row).focus(); } else {
+      const prev = row.previousElementSibling || row.nextElementSibling; row.remove(); $('.qk-title', prev).focus();
     }
     count();
   };
   f.addEventListener('input', count);
   f.addEventListener('change', (e) => {
-    if (!e.target.classList.contains('qa-allproj') || !e.target.value) return;
-    rows.querySelectorAll('.qa-proj').forEach((s) => { s.value = e.target.value; });
+    if (!e.target.classList.contains('qk-allproj') || !e.target.value) return;
+    rows.querySelectorAll('.qk-proj').forEach((s) => { s.value = e.target.value; });
     toast('Project set on every row');
   });
-  $('.qa-title', rows).focus();
+  $('.qk-title', rows).focus();
   f.addEventListener('keydown', (e) => {
     const t = e.target;
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.stopPropagation(); f.requestSubmit(); return; }
-    if (!t.classList.contains('qa-title')) return;
-    const row = t.closest('.qa-row');
+    if (!t.classList.contains('qk-title')) return;
+    const row = t.closest('.qk-row');
     if (e.key === 'Enter') {
       e.preventDefault(); e.stopPropagation();
       if (!t.value.trim()) return;
       const next = row.nextElementSibling;
-      if (next && !$('.qa-title', next).value.trim()) { $('.qa-title', next).focus(); return; }
-      const r = addRow(row); if (r) $('.qa-title', r).focus();
+      if (next && !$('.qk-title', next).value.trim()) { $('.qk-title', next).focus(); return; }
+      const r = addRow(row); if (r) $('.qk-title', r).focus();
     } else if (e.key === 'Backspace' && !t.value && rows.children.length > 1) {
       e.preventDefault(); f.qaDel(row);
     }
   });
   f.addEventListener('paste', (e) => {
     const t = e.target;
-    if (!t.classList.contains('qa-title')) return;
+    if (!t.classList.contains('qk-title')) return;
     const lines = (e.clipboardData ? e.clipboardData.getData('text') : '').split(/\r?\n/)
       .map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)]|\[[ xX]?\])\s+/, '').trim()).filter(Boolean);
     if (lines.length < 2) return; // one line: let the browser paste normally
     e.preventDefault();
-    let row = t.closest('.qa-row');
+    let row = t.closest('.qk-row');
     const start = t.value.trim() ? null : row;
     lines.forEach((line, i) => {
-      if (i === 0 && start) { $('.qa-title', start).value = line.slice(0, 300); return; }
+      if (i === 0 && start) { $('.qk-title', start).value = line.slice(0, 300); return; }
       const r = addRow(row, line.slice(0, 300)); if (r) row = r;
     });
-    $('.qa-title', row).focus(); count();
+    $('.qk-title', row).focus(); count();
     toast(`${lines.length} tasks pasted`);
   });
   count();
@@ -1099,7 +1253,10 @@ const ACTIONS = {
     await refresh();
   },
   'toggle-theme': async () => {
-    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    const cur = document.documentElement.dataset.theme;
+    let back = 'light';
+    try { if (cur !== 'dark') localStorage.setItem('td_light_theme', cur); back = localStorage.getItem('td_light_theme') || 'light'; } catch (_) { /* ignore */ }
+    const next = cur === 'dark' ? (back === 'notebook' ? 'notebook' : 'light') : 'dark';
     window.TD_applyTheme(next); updateThemeIcon();
     try { await api('PATCH', '/settings', { theme: next }); await loadTree(); } catch (_) { /* toast */ }
     if (S.route.page === 'settings') renderMain();
@@ -1110,8 +1267,23 @@ const ACTIONS = {
   'view-img': (el) => showImage(el.dataset.src, el.dataset.name),
   nav: (el) => setHash(el.dataset.href),
   'quick-tasks': () => openQuickAdd(),
-  'qa-add': () => { const f = $('#modal form'); if (f && f.qaAdd) f.qaAdd(); },
-  'qa-del': (el) => { const f = $('#modal form'); if (f && f.qaDel) f.qaDel(el.closest('.qa-row')); },
+  'ui-menu': (el) => {
+    const m = el.parentElement.querySelector('.ui-menu'); const open = m.hidden;
+    m.hidden = !open; el.setAttribute('aria-expanded', String(open));
+    if (el.dataset.menu === 'sites') S.cal.menu = open; // keep the site list open while you tick sites
+  },
+  'cal-sites': (el) => { S.cal.off = el.dataset.on === '1' ? new Set() : new Set((S.tree.sites || []).map((s) => s.id)); S.cal.menu = true; saveCalSites(); renderMain(); },
+  'cal-sites-only': (el) => { S.cal.off = new Set((S.tree.sites || []).map((s) => s.id).filter((i) => i !== +el.dataset.id)); S.cal.menu = true; saveCalSites(); renderMain(); },
+  'ui-all': () => { saveUi(S.route.page, new Set()); document.querySelectorAll('#main [data-change="ui-toggle"]').forEach((c) => { c.checked = true; }); },
+  'grp-by': (el) => { S.grp.by = el.dataset.key; if (S.grp.then === S.grp.by) S.grp.then = ''; S.grpCollapsed.clear(); saveGrp(); renderMain(); },
+  'grp-toggle': (el) => { const k = el.dataset.key; if (S.grpCollapsed.has(k)) S.grpCollapsed.delete(k); else S.grpCollapsed.add(k); renderMain(); },
+  'grp-all': (el) => {
+    S.grpCollapsed.clear();
+    if (el.dataset.open === '0') document.querySelectorAll('#main .grp-h.l1').forEach((h) => S.grpCollapsed.add(h.dataset.key));
+    renderMain();
+  },
+  'qk-add': () => { const f = $('#modal form'); if (f && f.qaAdd) f.qaAdd(); },
+  'qk-del': (el) => { const f = $('#modal form'); if (f && f.qaDel) f.qaDel(el.closest('.qk-row')); },
   'cal-nav': (el) => {
     const dir = +el.dataset.dir; const C = S.cal; const t = todayISO();
     if (!dir) C.anchor = t;
@@ -1132,10 +1304,28 @@ const ACTIONS = {
     await refresh();
   },
   'week-over': async () => { await api('PATCH', '/settings', { week_overdue: !(S.tree.settings || {}).week_overdue }); await refresh(); },
-  'week-copy': async () => {
+  'week-copy': () => {
     if (!S.weekSum) return;
-    const text = weekSummaryText(S.weekSum);
-    showText('Week summary', text);
+    const r = weekReport(S.weekSum);
+    S.report = r;
+    const m = $('#modal');
+    m.innerHTML = `<div class="modal-card wide report-card"><h3>Copy for manager</h3>
+      <p class="hint">“Copy table” pastes as a real table into Outlook, Teams or Word. “Copy as text” gives the | Site | Project | No. | Task | Status | version.</p>
+      <div class="report-preview">${r.html.replace(/ style="[^"]*"/g, '')}</div>
+      <div class="modal-actions"><button type="button" class="btn ghost" data-act="close-modal">Close</button>
+        <button type="button" class="btn" data-act="report-copy" data-kind="text">Copy as text</button>
+        <button type="button" class="btn primary" data-act="report-copy" data-kind="table">📋 Copy table</button></div></div>`;
+    m.classList.remove('hidden');
+  },
+  'report-copy': async (el) => {
+    const r = S.report; if (!r) return;
+    try {
+      if (el.dataset.kind === 'table' && window.ClipboardItem && navigator.clipboard.write) {
+        await navigator.clipboard.write([new window.ClipboardItem({
+          'text/html': new Blob([r.html], { type: 'text/html' }), 'text/plain': new Blob([r.text], { type: 'text/plain' }) })]);
+      } else await navigator.clipboard.writeText(r.text);
+      toast(el.dataset.kind === 'table' ? 'Table copied, paste it into your email or chat' : 'Text copied');
+    } catch (_) { toast('Copy blocked by the browser, use “Copy as text” or select the text', true); }
   },
   'toggle-colpicker': () => { S.colPicker = !S.colPicker; renderMain(); },
   'col-add': (el) => { S.colAdd = S.colAdd === el.dataset.status ? null : el.dataset.status; renderMain(); },
@@ -1247,6 +1437,12 @@ document.addEventListener('click', async (e) => {
     S.colPicker = false;
     const m = $('.col-menu'); if (m) m.remove();
   }
+  if (!e.target.closest('.ui-pick')) { // click outside closes Show / hide and the site list
+    S.cal.menu = false;
+    document.querySelectorAll('.ui-menu:not([hidden])').forEach((m) => {
+      m.hidden = true; const b = m.parentElement.querySelector('[data-act="ui-menu"]'); if (b) b.setAttribute('aria-expanded', 'false');
+    });
+  }
   if (e.target.closest('a.ext')) return; // link inside a note: let the browser open it (new tab), don't trigger the row's action
   const a = MEM && e.target.closest('a[href^="#/"]');
   if (a) { e.preventDefault(); setHash(a.getAttribute('href')); return; }
@@ -1284,6 +1480,18 @@ document.addEventListener('change', async (e) => {
       const v = el.type === 'checkbox' ? el.checked : el.type === 'number' ? +el.value : el.value;
       if (el.type === 'number' && !(v >= 1 && v <= 90)) { toast('1 to 90 days', true); return; }
       await api('PATCH', '/settings', { [el.dataset.field]: v }); toast('Saved'); await refresh();
+    } else if (ch === 'ui-toggle') {
+      const off = uiOff(S.route.page);
+      if (el.checked) off.delete(el.dataset.key); else off.add(el.dataset.key);
+      await saveUi(S.route.page, off);
+    } else if (ch === 'grp-then') {
+      S.grp.then = el.value; S.grpCollapsed.clear(); saveGrp(); await renderMain();
+    } else if (ch === 'grp-closed') {
+      S.grp.closed = el.checked; saveGrp(); await renderMain();
+    } else if (ch === 'cal-site-toggle') {
+      const id = +el.dataset.id;
+      if (el.checked) S.cal.off.delete(id); else S.cal.off.add(id);
+      S.cal.menu = true; saveCalSites(); await renderMain();
     } else if (ch === 'week-status') {
       const keys = [...document.querySelectorAll('[data-change="week-status"]')].filter((x) => x.checked).map((x) => x.dataset.key);
       await api('PATCH', '/settings', { week_statuses: keys }); toast('Saved'); await refresh();
