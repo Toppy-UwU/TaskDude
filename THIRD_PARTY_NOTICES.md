@@ -9,8 +9,9 @@ It bundles or installs the following third-party components, each under its own 
 |---|---|---|---|
 | [SortableJS](https://github.com/SortableJS/Sortable) | 1.15.7 | MIT | `app/static/vendor/SORTABLE-LICENSE` |
 | [Nunito](https://github.com/googlefonts/nunito) variable font, packaged by [Fontsource](https://fontsource.org) | 5.3.0 | SIL Open Font License 1.1 | `app/static/vendor/fonts/NUNITO-LICENSE` |
+| Patrick Hand font (Patrick Wagesreiter), packaged by [Fontsource](https://fontsource.org), latin 400 | 5.3.1 | SIL Open Font License 1.1 | `app/static/vendor/fonts/PATRICK-HAND-LICENSE` |
 
-The Nunito font is used unmodified. Under the OFL it may be bundled with software but not sold on its own.
+The Nunito and Patrick Hand fonts are used unmodified. Under the OFL they may be bundled with software but not sold on their own.
 
 ## Installed at build time (`requirements.lock`, not stored in this repository)
 

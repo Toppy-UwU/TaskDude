@@ -14,13 +14,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   (default New, To do, Pending), include overdue open tasks (default on), which due dates count, week start
   (Monday/Sunday), show closed tasks on the calendar.
 - API: `GET /api/calendar`, `GET /api/week-summary`.
+- **Quick add tasks** (Dashboard button, or `q`): add many tasks at once, one per row, each with its own project
+  (or one project for all rows), optional due date; paste a list to get one task per line. API: `POST /api/tasks/bulk`
+  (1-100 tasks, one transaction, kept in the order given).
 - **Clickable links in notes**: bare `http(s)://` URLs and `[text](url)` open in a new tab. Only http/https are
   linked; text inside `code` and code blocks is left alone.
+- **Group by page**: all tasks grouped by site, project, status or tag, optional second level, include closed,
+  collapse / expand. API: `GET /api/tasks[?closed=1]`.
+- **Show / hide** on every page: switch off page sections or task-row details (site/project line, tags, counts).
+  Saved in the new `ui_hidden` setting (`"<page>.<part>"`).
+- **Calendar sites**: choose which sites the calendar and week summary include (All / None / Only one).
+  API: `site_ids=1,3` on `/api/calendar` and `/api/week-summary`; the summary returns the included `sites`.
+- **Week summary table** `| Site | Project | No. | Task | Status |`, and **Copy for manager** as a rich table
+  (Outlook / Teams / Word) or plain `|` text, with a preview.
+- **Notebook theme**: cozy light theme that looks like a paper notebook (ruled paper, red margin, sepia ink,
+  handwritten headings, highlighter). Bundles the Patrick Hand font (SIL OFL 1.1).
 
 ### Changed
+- Week summary: the "By site / project" list and task list are replaced by one table.
+- Fixed: Quick add rows reused the `qa-row` class of the project page's add-task box (could break its layout).
 - Search: a note result is now a clickable card (not an `<a>`), so links inside the note work.
 - README: short overview, quick start and screenshots at the top; the full feature list follows.
 - Added `.env.example` (the README and `docker-compose.yml` expect a `.env`, but there was no template).
+- Restored the offline demo source (`demo/mock-api.js`, `demo/build_demo.py`), which was missing from the repo; the mock now covers the calendar and week summary.
 
 ## [1.0.0] - 2026-12-08
 

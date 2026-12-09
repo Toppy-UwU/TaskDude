@@ -142,8 +142,10 @@ DEFAULT_SETTINGS = {"default_project_view": "board", "due_soon_days": 7, "dashbo
                     "week_statuses": ["new", "todo", "pending"],  # statuses counted as "work for the week"
                     "week_overdue": True,                         # also count every open task past its due date
                     "week_scope": "any",                          # any | week | week_or_none (which due dates count)
-                    "calendar_show_closed": False}
+                    "calendar_show_closed": False,
+                    "ui_hidden": []}  # parts of pages switched off with "Show / hide": "<page>.<part>"
 STATUS_KEY_RE = re.compile(r"^[a-z0-9_]{1,30}$")
+UI_KEY_RE = re.compile(r"^[a-z_]{1,30}\.[a-z_]{1,30}$")
 
 
 def statuses(conn) -> list[dict]:
@@ -260,13 +262,14 @@ class SettingsIn(BaseModel):
     dashboard_mode: Optional[Literal["simple", "detailed"]] = None
     board_layout: Optional[Literal["grid", "row"]] = None
     dash_collapsed: Optional[list[int]] = Field(default=None, max_length=1000)
-    theme: Optional[Literal["system", "light", "dark"]] = None
+    theme: Optional[Literal["system", "light", "dark", "notebook"]] = None
     accent: Optional[Literal["teal", "blue", "purple", "pink", "orange", "green"]] = None
     week_start: Optional[Literal["mon", "sun"]] = None
     week_statuses: Optional[list[str]] = Field(default=None, max_length=30)
     week_overdue: Optional[bool] = None
     week_scope: Optional[Literal["any", "week", "week_or_none"]] = None
     calendar_show_closed: Optional[bool] = None
+    ui_hidden: Optional[list[str]] = Field(default=None, max_length=200)
 
 
 def _check_date(v):
@@ -443,27 +446,47 @@ def week_of(day: date, week_start: str) -> date:
     return day - timedelta(days=shift)
 
 
+def _site_ids(raw: Optional[str]) -> Optional[list[int]]:
+    """site_ids=1,3 -> only those sites; site_ids= (empty) -> no sites; absent -> None (all sites)."""
+    if raw is None:
+        return None
+    parts = [x for x in raw.split(",") if x.strip()]
+    if len(parts) > 200 or not all(x.strip().isdigit() for x in parts):
+        raise HTTPException(422, f"bad site_ids: {raw[:50]}")
+    return sorted({int(x) for x in parts})
+
+
+def _site_filter(ids: Optional[list[int]]) -> str:
+    """SQL fragment for TASK_LIST_SQL (alias s); ids are ints already, so inlining them is safe."""
+    if ids is None:
+        return ""
+    return f"AND s.id IN ({','.join(map(str, ids))})" if ids else "AND 0"
+
+
 @app.get("/api/calendar", dependencies=[Depends(require_auth)])
-def calendar(start: str, end: str):
-    """Tasks with a due date in [start, end] (max 62 days). Closed tasks only if calendar_show_closed is on."""
+def calendar(start: str, end: str, site_ids: Optional[str] = None):
+    """Tasks with a due date in [start, end] (max 62 days). Closed tasks only if calendar_show_closed is on.
+    site_ids limits it to those sites (see _site_ids)."""
     d0, d1 = _iso(start, "start"), _iso(end, "end")
     if not d0 or not d1 or d1 < d0 or (d1 - d0).days > 62:
         raise HTTPException(422, "range must be 0-62 days")
+    only_sites = _site_filter(_site_ids(site_ids))
     with db.tx() as conn:
         show_closed = get_settings(conn)["calendar_show_closed"]
         only_open = "" if show_closed else f"AND t.status IN {OPEN_SQL}"
         tasks = db.rows(conn.execute(
-            f"""{TASK_LIST_SQL} WHERE t.due_date BETWEEN ? AND ? AND s.archived = 0 {only_open}
+            f"""{TASK_LIST_SQL} WHERE t.due_date BETWEEN ? AND ? AND s.archived = 0 {only_open} {only_sites}
                 ORDER BY t.due_date, {PRIO_ORDER}, {STATUS_ORDER}, t.id""", (d0.isoformat(), d1.isoformat())))
     return {"tasks": tasks, "today": date.today().isoformat(), "show_closed": show_closed}
 
 
 @app.get("/api/week-summary", dependencies=[Depends(require_auth)])
-def week_summary(start: Optional[str] = None):
+def week_summary(start: Optional[str] = None, site_ids: Optional[str] = None):
     """Workload for one week, for reporting to a manager. What counts is customizable (Settings):
     tasks in `week_statuses` (filtered by `week_scope`), plus, if `week_overdue`, every open task past its due date.
-    Projects marked done and archived sites are left out, like on the dashboard."""
+    Projects marked done and archived sites are left out, like on the dashboard. site_ids limits it to those sites."""
     today = date.today()
+    ids = _site_ids(site_ids)
     with db.tx() as conn:
         cfg = get_settings(conn)
         sts = statuses(conn)
@@ -485,9 +508,13 @@ def week_summary(start: Optional[str] = None):
         tasks = []
         if conds:
             tasks = db.rows(conn.execute(f"""
-                {TASK_LIST_SQL} WHERE ({' OR '.join(conds)}) AND s.archived = 0 AND p.status != 'done'
+                {TASK_LIST_SQL} WHERE ({' OR '.join(conds)}) AND s.archived = 0 AND p.status != 'done' {_site_filter(ids)}
                 ORDER BY s.position, s.name COLLATE NOCASE, p.name COLLATE NOCASE,
                          t.due_date IS NULL, t.due_date, {PRIO_ORDER}, t.id""", args))
+        focus = None  # the included sites, when the summary is limited to some
+        if ids is not None:
+            focus = db.rows(conn.execute(
+                f"SELECT id, name FROM sites s WHERE archived = 0 {_site_filter(ids)} ORDER BY position, name COLLATE NOCASE"))
     grp = {s["key"]: s["grp"] for s in sts}
     totals = {"total": len(tasks), "overdue": 0, "due_in_week": 0, "no_due": 0,
               "by_status": {s["key"]: 0 for s in sts}}
@@ -510,7 +537,7 @@ def week_summary(start: Optional[str] = None):
     by_site = [{**s, "projects": list(s["projects"].values())} for s in sites.values()]
     return {"start": w0, "end": w1, "today": t0, "statuses": sel, "overdue_rule": cfg["week_overdue"],
             "scope": cfg["week_scope"], "week_start": cfg["week_start"], "totals": totals, "by_site": by_site,
-            "tasks": tasks}
+            "tasks": tasks, "sites": focus}
 
 
 @app.get("/api/search", dependencies=[Depends(require_auth)])
@@ -656,33 +683,56 @@ def export_project(id_: int):
 
 
 # ---------------------------------------------------------------- tasks
-@app.post("/api/tasks", dependencies=[Depends(require_auth)])
-def create_task(body: TaskIn):
+def _create_task(conn, body: TaskIn) -> int:
+    """Insert one task (+ checklist subtasks) inside the caller's transaction."""
     data = body.model_dump(exclude_unset=True, exclude_none=True)
     tpl_id = data.pop("template_id", None)
     if not data.get("title", "").strip() or not data.get("project_id"):
         raise HTTPException(422, "title and project_id required")
     if "due_date" in data:
         data["due_date"] = _check_date(data["due_date"])
+    if not conn.execute("SELECT 1 FROM projects WHERE id = ?", (data["project_id"],)).fetchone():
+        raise HTTPException(404, "project not found")
+    data.setdefault("status", default_status(conn))
+    status_group(conn, data["status"])
+    subs = []
+    if tpl_id:
+        r = conn.execute("SELECT subtasks FROM templates WHERE id = ?", (tpl_id,)).fetchone()
+        if not r:
+            raise HTTPException(422, "unknown template")
+        subs = json.loads(r[0])
+    if "position" not in data:  # new tasks go to the top of their column
+        data["position"] = conn.execute(
+            "SELECT COALESCE(MIN(position), 1) - 1 FROM tasks WHERE project_id = ? AND status = ?",
+            (data["project_id"], data["status"])).fetchone()[0]
+    tid = _insert(conn, "tasks", data)
+    for j, st in enumerate(subs):
+        _insert(conn, "subtasks", {"task_id": tid, "title": st, "position": j})
+    return tid
+
+
+@app.post("/api/tasks", dependencies=[Depends(require_auth)])
+def create_task(body: TaskIn):
     with db.tx() as conn:
-        if not conn.execute("SELECT 1 FROM projects WHERE id = ?", (data["project_id"],)).fetchone():
-            raise HTTPException(404, "project not found")
-        data.setdefault("status", default_status(conn))
-        status_group(conn, data["status"])
-        subs = []
-        if tpl_id:
-            r = conn.execute("SELECT subtasks FROM templates WHERE id = ?", (tpl_id,)).fetchone()
-            if not r:
-                raise HTTPException(422, "unknown template")
-            subs = json.loads(r[0])
-        if "position" not in data:  # new tasks go to the top of their column
-            data["position"] = conn.execute(
-                "SELECT COALESCE(MIN(position), 1) - 1 FROM tasks WHERE project_id = ? AND status = ?",
-                (data["project_id"], data["status"])).fetchone()[0]
-        tid = _insert(conn, "tasks", data)
-        for j, st in enumerate(subs):
-            _insert(conn, "subtasks", {"task_id": tid, "title": st, "position": j})
-        return {"id": tid}
+        return {"id": _create_task(conn, body)}
+
+
+class BulkTasksIn(BaseModel):
+    tasks: list[TaskIn] = Field(min_length=1, max_length=100)
+
+
+@app.post("/api/tasks/bulk", dependencies=[Depends(require_auth)])
+def create_tasks_bulk(body: BulkTasksIn):
+    """Quick add: many tasks, each to its own project, in one transaction (all or nothing).
+    Inserted last-first so that, as each goes to the top of its column, they end up in the order given."""
+    ids = []
+    with db.tx() as conn:
+        for i in reversed(range(len(body.tasks))):
+            try:
+                ids.append(_create_task(conn, body.tasks[i]))
+            except HTTPException as e:
+                raise HTTPException(e.status_code, f"task {i + 1}: {e.detail}")
+    return {"ids": ids[::-1]}
 
 
 @app.post("/api/tasks/reorder", dependencies=[Depends(require_auth)])
@@ -705,6 +755,15 @@ def reorder_tasks(body: ReorderIn):
                 else:
                     conn.execute("UPDATE tasks SET position = ? WHERE id = ?", (i, tid))
     return {"ok": True}
+
+
+@app.get("/api/tasks", dependencies=[Depends(require_auth)])
+def list_tasks(closed: bool = False):
+    """Every task (open only unless closed=1) on active sites, for the Group by page."""
+    with db.tx() as conn:
+        only_open = "" if closed else f"AND t.status IN {OPEN_SQL}"
+        tasks = db.rows(conn.execute(f"{TASK_LIST_SQL} WHERE s.archived = 0 {only_open} ORDER BY t.id"))
+    return {"tasks": tasks, "today": date.today().isoformat()}
 
 
 @app.get("/api/tasks/{id_}", dependencies=[Depends(require_auth)])
@@ -945,6 +1004,10 @@ def patch_settings(body: SettingsIn):
         if not all(STATUS_KEY_RE.match(k) for k in data["week_statuses"]):
             raise HTTPException(422, "week_statuses must be status keys")
         data["week_statuses"] = list(dict.fromkeys(data["week_statuses"]))  # de-dup, keep order
+    if "ui_hidden" in data:
+        if not all(UI_KEY_RE.match(k) for k in data["ui_hidden"]):
+            raise HTTPException(422, "ui_hidden must be <page>.<part> keys")
+        data["ui_hidden"] = list(dict.fromkeys(data["ui_hidden"]))
     with db.tx() as conn:
         conn.executemany("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                          [(k, json.dumps(v)) for k, v in data.items()])
