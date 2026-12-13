@@ -5,6 +5,7 @@
 Customizable: statuses, board columns, dashboard tiles, checklist templates and defaults live in the DB
 and are edited from the Settings page.
 """
+import asyncio
 import hmac
 import json
 import logging
@@ -12,6 +13,7 @@ import os
 import re
 import secrets
 import time
+from calendar import monthrange
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from pathlib import Path
@@ -52,7 +54,20 @@ async def lifespan(_app):
     if os.environ.get("TASKDUDE_SEED_DEMO") == "1":
         from .seed import seed_if_empty
         seed_if_empty()
+    run_repeats_now()
+    ticker = asyncio.create_task(_repeat_ticker())
     yield
+    ticker.cancel()
+
+
+async def _repeat_ticker():
+    """Create due repeating tasks every hour, so they appear even if nobody opens the app."""
+    while True:
+        await asyncio.sleep(3600)
+        try:
+            await asyncio.to_thread(run_repeats_now)
+        except Exception:  # keep ticking; the next page load / hour retries
+            log.exception("repeating tasks: run failed")
 
 
 app = FastAPI(title="TaskDude", version=__version__, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
@@ -326,6 +341,7 @@ FROM tasks t JOIN projects p ON p.id = t.project_id JOIN sites s ON s.id = p.sit
 # ---------------------------------------------------------------- tree (sidebar + meta)
 @app.get("/api/tree", dependencies=[Depends(require_auth)])
 def tree():
+    run_repeats_now()
     with db.tx() as conn:
         cfg = get_settings(conn)
         sites = db.rows(conn.execute("SELECT * FROM sites WHERE archived = 0 ORDER BY position, name COLLATE NOCASE"))
@@ -345,12 +361,14 @@ def tree():
         """, (today, soon, today)).fetchall())
         sts = statuses(conn)
         tpls = [{"id": t["id"], "name": t["name"], "count": len(t["subtasks"])} for t in templates_list(conn)]
+        rules = db.rows(conn.execute("SELECT id, title, every, unit, first_due, next_due, lead_days, active FROM recurring ORDER BY next_due, id"))
     by_site: dict[int, list] = {}
     for p in projs:
         by_site.setdefault(p["site_id"], []).append(p)
     for s in sites:
         s["projects"] = by_site.get(s["id"], [])
-    return {"sites": sites, "counts": counts, "statuses": sts, "templates": tpls, "settings": cfg, "version": __version__}
+    return {"sites": sites, "counts": counts, "statuses": sts, "templates": tpls, "settings": cfg, "recurring": rules,
+            "version": __version__}
 
 
 # ---------------------------------------------------------------- dashboard
@@ -470,14 +488,16 @@ def calendar(start: str, end: str, site_ids: Optional[str] = None):
     d0, d1 = _iso(start, "start"), _iso(end, "end")
     if not d0 or not d1 or d1 < d0 or (d1 - d0).days > 62:
         raise HTTPException(422, "range must be 0-62 days")
-    only_sites = _site_filter(_site_ids(site_ids))
+    ids = _site_ids(site_ids)
+    only_sites = _site_filter(ids)
     with db.tx() as conn:
         show_closed = get_settings(conn)["calendar_show_closed"]
+        ghosts = planned(conn, d0.isoformat(), d1.isoformat(), ids)
         only_open = "" if show_closed else f"AND t.status IN {OPEN_SQL}"
         tasks = db.rows(conn.execute(
             f"""{TASK_LIST_SQL} WHERE t.due_date BETWEEN ? AND ? AND s.archived = 0 {only_open} {only_sites}
                 ORDER BY t.due_date, {PRIO_ORDER}, {STATUS_ORDER}, t.id""", (d0.isoformat(), d1.isoformat())))
-    return {"tasks": tasks, "today": date.today().isoformat(), "show_closed": show_closed}
+    return {"tasks": tasks, "today": date.today().isoformat(), "show_closed": show_closed, "planned": ghosts}
 
 
 @app.get("/api/week-summary", dependencies=[Depends(require_auth)])
@@ -1083,12 +1103,256 @@ def get_file(id_: int):
     return resp
 
 
+# ---------------------------------------------------------------- repeating tasks
+UNITS = ("day", "week", "month", "year")
+MONTH_ABBR = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+PRIORITIES = ("low", "med", "high", "crit")
+RULE_COLS = ("title", "project_id", "priority", "tags", "template_id", "every", "unit", "first_due", "lead_days", "end_date", "active")
+
+
+def advance(r: dict, iso: str) -> str:
+    """Next occurrence after `iso`. Month / year rules keep first_due's day (31 -> 30 / 28 / 29 in shorter months)."""
+    d = date.fromisoformat(iso)
+    if r["unit"] in ("day", "week"):
+        return (d + timedelta(days=r["every"] * (7 if r["unit"] == "week" else 1))).isoformat()
+    months = d.month - 1 + r["every"] * (12 if r["unit"] == "year" else 1)
+    y, m = d.year + months // 12, months % 12 + 1
+    return date(y, m, min(int(r["first_due"][8:10]), monthrange(y, m)[1])).isoformat()
+
+
+def next_after(r: dict, last: Optional[str]) -> str:
+    """First occurrence after `last` (or first_due itself when nothing was created yet)."""
+    d = r["first_due"]
+    for _ in range(5000):
+        if not last or d > last:
+            break
+        d = advance(r, d)
+    return d
+
+
+def fill_title(title: str, iso: str) -> str:
+    d = date.fromisoformat(iso)
+    return (title.replace("{month}", MONTH_ABBR[d.month - 1]).replace("{year}", str(d.year)).replace("{date}", iso)
+            .replace("{week}", f"W{d.isocalendar()[1]:02d}"))[:300]
+
+
+def _appears(r: dict, due: str) -> str:
+    return (date.fromisoformat(due) - timedelta(days=r["lead_days"])).isoformat()
+
+
+def create_occurrence(conn, r: dict, due: str) -> Optional[int]:
+    """Create the rule's task due on `due` (skipped if it already exists) and record it on the rule."""
+    if conn.execute("SELECT 1 FROM tasks WHERE recur_id = ? AND due_date = ?", (r["id"], due)).fetchone():
+        return None
+    tpl = r["template_id"] if r["template_id"] and conn.execute(
+        "SELECT 1 FROM templates WHERE id = ?", (r["template_id"],)).fetchone() else None
+    tid = _create_task(conn, TaskIn(project_id=r["project_id"], title=fill_title(r["title"], due), priority=r["priority"],
+                                    due_date=due, tags=r["tags"], template_id=tpl))
+    conn.execute("UPDATE tasks SET recur_id = ? WHERE id = ?", (r["id"], tid))
+    conn.execute("UPDATE recurring SET created_count = created_count + 1, last_due = ? WHERE id = ?", (due, r["id"]))
+    return tid
+
+
+def run_repeats(conn) -> int:
+    """Create every task whose 'appears' day (due - lead_days) has come. After a long gap (app was off) only the
+    latest missed one is created, not a pile of them. Returns how many tasks were made."""
+    today, made = date.today().isoformat(), 0
+    for r in db.rows(conn.execute("SELECT * FROM recurring WHERE active = 1")):
+        due, nd = [], r["next_due"]
+        for _ in range(400):
+            if (r["end_date"] and nd > r["end_date"]) or _appears(r, nd) > today:
+                break
+            due.append(nd)
+            nd = advance(r, nd)
+        if not due:
+            continue
+        conn.execute("UPDATE recurring SET next_due = ? WHERE id = ?", (nd, r["id"]))
+        past = [d for d in due if d < today]
+        for d in past[-1:] + [d for d in due if d >= today]:
+            made += create_occurrence(conn, r, d) is not None
+    return made
+
+
+def run_repeats_now() -> int:
+    """run_repeats in its own write transaction (BEGIN IMMEDIATE, so two runs at once can't both create a task)."""
+    conn = db.connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        made = run_repeats(conn)
+        conn.commit()
+        if made:
+            log.info("repeating tasks: created %d", made)
+        return made
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def planned(conn, start: str, end: str, site_ids: Optional[list[int]]) -> list[dict]:
+    """Occurrences not created yet in [start, end], drawn as ghost chips on the calendar."""
+    out = []
+    for r in db.rows(conn.execute(f"""
+            SELECT r.*, p.name AS project_name, p.project_no, s.id AS site_id, s.name AS site_name
+            FROM recurring r JOIN projects p ON p.id = r.project_id JOIN sites s ON s.id = p.site_id
+            WHERE r.active = 1 AND s.archived = 0 {_site_filter(site_ids)}""")):
+        d = r["next_due"]
+        for _ in range(400):
+            if d > end or (r["end_date"] and d > r["end_date"]):
+                break
+            if d >= start:
+                out.append({"rule_id": r["id"], "title": fill_title(r["title"], d), "due_date": d, "appears": _appears(r, d),
+                            "priority": r["priority"], "project_id": r["project_id"], "project_name": r["project_name"],
+                            "project_no": r["project_no"], "site_id": r["site_id"], "site_name": r["site_name"]})
+            d = advance(r, d)
+    return sorted(out, key=lambda x: (x["due_date"], x["rule_id"]))
+
+
+class RecurringIn(BaseModel):
+    title: Optional[str] = S(300)
+    project_id: Optional[int] = None
+    priority: Optional[str] = S(10)
+    tags: Optional[str] = S(300)
+    template_id: Optional[int] = None
+    every: Optional[int] = None
+    unit: Optional[str] = S(10)
+    first_due: Optional[str] = S(10)
+    lead_days: Optional[int] = None
+    end_date: Optional[str] = S(10)
+    active: Optional[bool] = None
+    from_task_id: Optional[int] = None   # POST only: turn this existing task into the rule's first one
+
+
+def _check_rule(conn, b: dict, partial: bool):
+    """Same checks and messages as the demo (demo/mock-api.js checkRule)."""
+    has = lambda k: not partial or k in b  # noqa: E731
+    if has("title") and not (b.get("title") or "").strip():
+        raise HTTPException(422, "title required")
+    if has("project_id") and not (b.get("project_id") and conn.execute(
+            "SELECT 1 FROM projects WHERE id = ?", (b["project_id"],)).fetchone()):
+        raise HTTPException(422, "project not found")
+    if has("every") and not (isinstance(b.get("every"), int) and 1 <= b["every"] <= 99):
+        raise HTTPException(422, "every must be 1-99")
+    if has("unit") and b.get("unit") not in UNITS:
+        raise HTTPException(422, "unit must be day, week, month or year")
+    if has("first_due"):
+        if not b.get("first_due"):
+            raise HTTPException(422, "first due date required")
+        _check_date(b["first_due"])
+    if "lead_days" in b and not (isinstance(b["lead_days"], int) and 0 <= b["lead_days"] <= 90):
+        raise HTTPException(422, "create-before must be 0-90 days")
+    if b.get("end_date"):
+        _check_date(b["end_date"])
+    if "priority" in b and b["priority"] not in PRIORITIES:
+        raise HTTPException(422, "bad priority")
+    if b.get("template_id") and not conn.execute("SELECT 1 FROM templates WHERE id = ?", (b["template_id"],)).fetchone():
+        raise HTTPException(422, "unknown template")
+
+
+def _rule_out(conn, id_: int) -> dict:
+    r = db.one(conn.execute(f"""
+        SELECT r.*, p.name AS project_name, p.project_no, s.id AS site_id, s.name AS site_name,
+          (SELECT COUNT(*) FROM tasks t WHERE t.recur_id = r.id AND t.status IN {OPEN_SQL}) AS open_count
+        FROM recurring r JOIN projects p ON p.id = r.project_id JOIN sites s ON s.id = p.site_id WHERE r.id = ?""", (id_,)))
+    if not r:
+        raise HTTPException(404, "repeating rule not found")
+    r["ended"] = bool(r["end_date"] and r["next_due"] > r["end_date"])
+    return r
+
+
+@app.get("/api/recurring", dependencies=[Depends(require_auth)])
+def list_recurring():
+    run_repeats_now()
+    with db.tx() as conn:
+        ids = [x[0] for x in conn.execute("SELECT id FROM recurring ORDER BY next_due, id")]
+        return [_rule_out(conn, i) for i in ids]
+
+
+@app.post("/api/recurring", dependencies=[Depends(require_auth)])
+def create_recurring(body: RecurringIn):
+    b = body.model_dump(exclude_unset=True)
+    from_task = b.pop("from_task_id", None)
+    b.pop("active", None)
+    if b.get("every") is None:
+        b["every"] = 1
+    if b.get("lead_days") is None:
+        b["lead_days"] = 7
+    with db.tx() as conn:
+        _check_rule(conn, b, partial=False)
+        r = {"title": b["title"].strip(), "project_id": b["project_id"], "priority": b.get("priority") or "med",
+             "tags": (b.get("tags") or "").strip(), "template_id": b.get("template_id") or None, "every": b["every"],
+             "unit": b["unit"], "first_due": b["first_due"], "lead_days": b["lead_days"], "end_date": b.get("end_date") or None,
+             "active": 1, "created_count": 0, "last_due": None}
+        task = None
+        if from_task:
+            task = conn.execute("SELECT id, due_date FROM tasks WHERE id = ?", (from_task,)).fetchone()
+            if not task:
+                raise HTTPException(404, "task not found")
+            r["last_due"], r["created_count"] = task["due_date"], 1
+        r["next_due"] = next_after(r, r["last_due"])
+        rid = _insert(conn, "recurring", r)
+        if task:
+            conn.execute("UPDATE tasks SET recur_id = ? WHERE id = ?", (rid, task["id"]))
+    return {"id": rid, "created": run_repeats_now()}
+
+
+@app.get("/api/recurring/{id_}", dependencies=[Depends(require_auth)])
+def get_recurring(id_: int):
+    with db.tx() as conn:
+        return _rule_out(conn, id_)
+
+
+@app.patch("/api/recurring/{id_}", dependencies=[Depends(require_auth)])
+def patch_recurring(id_: int, body: RecurringIn):
+    b = {k: v for k, v in body.model_dump(exclude_unset=True).items() if k in RULE_COLS}
+    with db.tx() as conn:
+        r = db.one(conn.execute("SELECT * FROM recurring WHERE id = ?", (id_,)))
+        if not r:
+            raise HTTPException(404, "repeating rule not found")
+        _check_rule(conn, b, partial=True)
+        if "title" in b:
+            b["title"] = b["title"].strip()
+        if "tags" in b:
+            b["tags"] = (b["tags"] or "").strip()
+        if "active" in b:
+            b["active"] = 1 if b["active"] else 0
+        if "end_date" in b:
+            b["end_date"] = b["end_date"] or None
+        if "template_id" in b:
+            b["template_id"] = b["template_id"] or None
+        if any(k in b for k in ("first_due", "every", "unit")):
+            b["next_due"] = next_after({**r, **b}, r["last_due"])
+        _update(conn, "recurring", id_, b)
+    return {"ok": True, "created": run_repeats_now()}
+
+
+@app.delete("/api/recurring/{id_}", dependencies=[Depends(require_auth)])
+def delete_recurring(id_: int):
+    """Tasks the rule already created stay; they just lose the link (ON DELETE SET NULL)."""
+    return _delete("recurring", id_)
+
+
+@app.post("/api/recurring/{id_}/run-next", dependencies=[Depends(require_auth)])
+def run_next_recurring(id_: int):
+    """Create the next task right now, whatever the lead time."""
+    with db.tx() as conn:
+        r = db.one(conn.execute("SELECT * FROM recurring WHERE id = ?", (id_,)))
+        if not r:
+            raise HTTPException(404, "repeating rule not found")
+        due = r["next_due"]
+        if r["end_date"] and due > r["end_date"]:
+            raise HTTPException(422, "this repeating rule has ended")
+        conn.execute("UPDATE recurring SET next_due = ? WHERE id = ?", (advance(r, due), id_))
+        return {"id": create_occurrence(conn, r, due), "due_date": due}
+
+
 # ---------------------------------------------------------------- backup
 @app.get("/api/export.json", dependencies=[Depends(require_auth)])
 def export_all():
     with db.tx() as conn:
         data = {t: db.rows(conn.execute(f"SELECT * FROM {t}"))
-                for t in ("sites", "projects", "tasks", "subtasks", "notes", "statuses", "templates", "settings", "files")}
+                for t in ("sites", "projects", "tasks", "subtasks", "notes", "statuses", "templates", "recurring", "settings", "files")}
     return JSONResponse(data, headers={"Content-Disposition": f'attachment; filename="taskdude-{date.today()}.json"'})
 
 

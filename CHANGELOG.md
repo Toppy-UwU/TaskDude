@@ -30,7 +30,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **Notebook theme**: cozy light theme that looks like a paper notebook (ruled paper, red margin, sepia ink,
   handwritten headings, highlighter). Bundles the Patrick Hand font (SIL OFL 1.1).
 
+- **Repeating tasks**: rules that repeat every N days / weeks / months / years from a first due date (optional end
+  date). Each task is created `lead_days` before it's due (default 7), by a check at startup, every hour and on page
+  load; after downtime only the latest missed one is created. Title tokens `{month}` `{year}` `{week}` `{date}`,
+  checklist template, priority, tags. Month rules keep the day of the first due date (31st → last day of shorter
+  months). New page ↻ Repeating, 🔁 Make repeating / Edit repeat in the task drawer, 🔁 on repeating tasks, planned
+  occurrences as dashed chips on the calendar. API: `/api/recurring` (list, create, get, patch, delete,
+  `run-next`); `recurring` in `/api/tree`; `planned` in `/api/calendar`. DB: new `recurring` table and
+  `tasks.recur_id` (migrated on start; deleting a rule keeps its tasks, deleting a project removes its rules).
+- **Filter for "Tasks this week"**: text, Project and Status (multi-select tick boxes, "only", All / None),
+  Overdue / Due this week / No due date; summary tiles act as quick filters; Copy for manager copies the filtered
+  rows with a `Filter:` line. Client-side only.
+- **Click a calendar day to add tasks** due that day (empty spot or ＋), using Quick add. Quick add gets
+  **Due for all rows**.
+
 ### Changed
+- Fixed: pressing Esc right after a dialog opened threw a console error.
 - Week summary: the "By site / project" list and task list are replaced by one table.
 - Fixed: Quick add rows reused the `qa-row` class of the project page's add-task box (could break its layout).
 - Search: a note result is now a clickable card (not an `<a>`), so links inside the note work.

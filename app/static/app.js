@@ -167,7 +167,8 @@ function renderSidebar() {
   VIEWS.week[1] = 'Open tasks due soon';
   $('#views').innerHTML = `<a class="nav ${S.route.page === 'dashboard' ? 'active' : ''}" href="#/dashboard"><span class="ico">▦</span>Dashboard</a>`
     + `<a class="nav ${S.route.page === 'calendar' ? 'active' : ''}" href="#/calendar"><span class="ico">▤</span>Calendar</a>`
-    + `<a class="nav ${S.route.page === 'group' ? 'active' : ''}" href="#/group"><span class="ico">☷</span>Group by</a>` + Object.entries(VIEWS).map(([k, [label, , ico]]) =>
+    + `<a class="nav ${S.route.page === 'group' ? 'active' : ''}" href="#/group"><span class="ico">☷</span>Group by</a>`
+    + `<a class="nav ${S.route.page === 'repeat' ? 'active' : ''}" href="#/repeat"><span class="ico">↻</span>Repeating<span class="count">${((S.tree && S.tree.recurring) || []).filter((r) => r.active).length || ''}</span></a>` + Object.entries(VIEWS).map(([k, [label, , ico]]) =>
     `<a class="nav ${S.route.page === k ? 'active' : ''}" href="#/${k}"><span class="ico">${ico}</span>${label}<span class="count ${k === 'overdue' && c[k] ? 'red' : ''}">${c[k] || 0}</span></a>`).join('');
   $('#tree').innerHTML = S.tree.sites.map((s) => {
     const col = S.collapsed.has(s.id);
@@ -210,7 +211,7 @@ function taskRow(t, showWhere) {
   return `<div class="trow s-${t.status} ${isClosed(t.status) ? 'closed' : ''} ${S.route.task === t.id ? 'sel' : ''}" data-act="open-task" data-id="${t.id}">
     ${statusSelect(t.id, t.status)}
     <span class="prio p-${t.priority}" title="Priority: ${t.priority}"></span>
-    <div class="ttitle"><div class="tt">${esc(t.title)}</div>${showWhere ? `<div class="where">${esc(t.site_name)} › ${esc(t.project_name)}${t.project_no ? ` <span class="pno">${esc(t.project_no)}</span>` : ''}</div>` : ''}</div>
+    <div class="ttitle"><div class="tt">${t.recur_id ? '<span class="rp-mark" title="Repeating task">🔁</span>' : ''}${esc(t.title)}</div>${showWhere ? `<div class="where">${esc(t.site_name)} › ${esc(t.project_name)}${t.project_no ? ` <span class="pno">${esc(t.project_no)}</span>` : ''}</div>` : ''}</div>
     <div class="tmeta">${tags}
       ${subToggle(t)}
       ${t.note_count ? `<span class="meta" title="Notes">✎ ${t.note_count}</span>` : ''}
@@ -467,7 +468,7 @@ function tplSelect(id) {
 function boardCard(t) {
   const tags = tagList(t.tags).map((x) => `<span class="tag">${esc(x)}</span>`).join('');
   return `<div class="bcard ${S.route.task === t.id ? 'sel' : ''} ${isClosed(t.status) ? 'closed' : ''}" data-act="open-task" data-id="${t.id}">
-    <div class="bc-top"><span class="prio p-${t.priority}" title="Priority: ${t.priority}"></span><span class="bc-title">${esc(t.title)}</span></div>
+    <div class="bc-top"><span class="prio p-${t.priority}" title="Priority: ${t.priority}"></span><span class="bc-title">${t.recur_id ? '<span class="rp-mark" title="Repeating task">🔁</span>' : ''}${esc(t.title)}</span></div>
     ${tags ? `<div class="bc-tags">${tags}</div>` : ''}
     <div class="bc-meta">
       ${subToggle(t)}
@@ -597,6 +598,12 @@ try {
 const saveCalSites = () => { try { localStorage.setItem('td_cal_sites_off', JSON.stringify([...S.cal.off])); } catch (_) { /* ignore */ } };
 
 function calChip(t, today, week) {
+  if (t.planned) { // a repeating task that isn't created yet
+    const where = `${t.site_name} › ${t.project_name}`;
+    return `<div class="cal-chip planned" data-act="repeat-edit" data-id="${t.rule_id}" title="${esc(t.title)}\n${esc(where)}\nPlanned: appears ${esc(fmtDate(t.appears))}">
+      <span class="cc-top"><span class="rp-mark">🔁</span><span class="cc-t">${esc(t.title)}</span></span>
+      ${week ? `<span class="cc-w">${esc(where)}</span><span class="cc-st">Planned · appears ${esc(fmtDate(t.appears))}</span>` : ''}</div>`;
+  }
   const over = !isClosed(t.status) && t.due_date < today;
   const where = `${t.site_name} › ${t.project_name}${t.project_no ? ' · ' + t.project_no : ''}`;
   return `<div class="cal-chip ${isClosed(t.status) ? 'closed' : ''} ${over ? 'overdue' : ''}" data-act="open-task" data-id="${t.id}" data-st="${esc(t.status)}"
@@ -614,7 +621,7 @@ function weekReport(d) {
   const rule = [d.statuses.map(stLabel).join(', '), d.overdue_rule ? 'overdue open tasks' : ''].filter(Boolean).join(' + ');
   const title = `Workload, week of ${rangeLabel(d.start, d.end)}${d.sites ? ` · Sites: ${sitesLabel(d)}` : ''}`;
   const lines = [`Total: ${T.total} task${T.total === 1 ? '' : 's'} to handle · Overdue: ${T.overdue} · Due this week: ${T.due_in_week}${T.no_due ? ` · No due date: ${T.no_due}` : ''}`,
-    parts.length ? `By status: ${parts.join(' · ')}` : ''].filter(Boolean);
+    parts.length ? `By status: ${parts.join(' · ')}` : '', d.filterLabel ? `Filter: ${d.filterLabel}` : ''].filter(Boolean);
   const cols = ['Site', 'Project', 'No.', 'Task', 'Status'];
   const cells = d.tasks.map((t) => [t.site_name, t.project_name, t.project_no || '-', t.title, statusCell(t)]);
   const pipe = (r) => `| ${r.map((c) => String(c).replace(/\|/g, '\\|').replace(/\s*\n\s*/g, ' ')).join(' | ')} |`;
@@ -647,10 +654,101 @@ function weekTable(d) {
     <tbody>${rows}</tbody></table></div>`;
 }
 
+/* ---- filter for the "Tasks this week" table (client side; Copy for manager uses it too) */
+// projects / statuses: null = all, otherwise the keys ticked ([] = none ticked)
+const WSF0 = () => ({ q: '', projects: null, statuses: null, flag: '' });
+S.wsf = WSF0();
+const WS_FLAGS = [['', 'All'], ['overdue', 'Overdue'], ['week', 'Due this week'], ['nodue', 'No due date']];
+const WS_PICKS = [['projects', 'Project', 'Projects'], ['statuses', 'Status', 'Statuses']];
+const wsFilterOn = () => !!(S.wsf.q.trim() || S.wsf.projects || S.wsf.statuses || S.wsf.flag);
+function wsOpts(d) { // what you can pick from: only projects / statuses that appear in this week's table
+  const projects = [...new Map(d.tasks.map((t) => [String(t.project_id), t])).values()]
+    .map((t) => ({ key: String(t.project_id), label: `${t.site_name} › ${t.project_name}`, short: t.project_name }));
+  const statuses = [...new Set(d.tasks.map((t) => t.status))].sort((a, b) => STATUS_META.findIndex((x) => x.key === a) - STATUS_META.findIndex((x) => x.key === b))
+    .map((k) => ({ key: k, label: stLabel(k), short: stLabel(k) }));
+  return { projects, statuses };
+}
+function wsFiltered(d) {
+  const f = S.wsf; const q = f.q.trim().toLowerCase();
+  return d.tasks.filter((t) => (!f.projects || f.projects.includes(String(t.project_id))) && (!f.statuses || f.statuses.includes(t.status))
+    && (!f.flag || (f.flag === 'overdue' ? t.overdue : f.flag === 'week' ? t.in_week : !t.due_date))
+    && (!q || [t.title, t.project_name, t.project_no, t.site_name, t.tags].some((x) => String(x || '').toLowerCase().includes(q))));
+}
+const wsNames = (opts, keys) => keys.map((k) => (opts.find((o) => o.key === k) || { short: k }).short);
+function wsPickText(kind, d) { // text on the dropdown button
+  const o = wsOpts(d)[kind]; const v = S.wsf[kind]; const name = WS_PICKS.find((x) => x[0] === kind)[1];
+  return `${name}: ${!v ? 'All' : !v.length ? 'None' : v.length === 1 ? wsNames(o, v)[0] : `${v.length} of ${o.length}`}`;
+}
+function wsFilterLabel(d) {
+  const f = S.wsf; const o = wsOpts(d); const out = [];
+  if (f.q.trim()) out.push(`“${f.q.trim()}”`);
+  WS_PICKS.forEach(([k, one, many]) => {
+    const v = f[k]; if (!v) return;
+    out.push(!v.length ? `no ${one.toLowerCase()}` : v.length > 3 ? `${v.length} ${many.toLowerCase()}` : wsNames(o[k], v).join(', '));
+  });
+  if (f.flag) out.push(WS_FLAGS.find((x) => x[0] === f.flag)[1]);
+  return out.join(' · ');
+}
+function wsView(d) { // the summary as the filter leaves it, totals recounted (for the report)
+  if (!wsFilterOn()) return d;
+  const tasks = wsFiltered(d);
+  const by = {}; tasks.forEach((t) => { by[t.status] = (by[t.status] || 0) + 1; });
+  return { ...d, tasks, filterLabel: wsFilterLabel(d), totals: { total: tasks.length, overdue: tasks.filter((t) => t.overdue).length,
+    due_in_week: tasks.filter((t) => t.in_week).length, no_due: tasks.filter((t) => !t.due_date).length, by_status: by } };
+}
+function wsPick(kind, d) { // tick-box dropdown, same look as the Sites picker
+  const o = wsOpts(d)[kind]; const v = S.wsf[kind]; const many = WS_PICKS.find((x) => x[0] === kind)[2];
+  return `<div class="ui-pick wsf-pick" data-wsf-kind="${kind}">
+    <button class="btn sm ${v ? 'on' : ''}" data-act="ui-menu" aria-expanded="false" aria-label="Choose ${many.toLowerCase()}"><span class="wsf-pl">${esc(wsPickText(kind, d))}</span> ▾</button>
+    <div class="ui-menu" hidden><div class="ui-menu-h">${many} to show</div>
+      ${o.map((x) => `<div class="wsf-opt"><label class="chk"><input type="checkbox" data-wsf-pick="${kind}" value="${esc(x.key)}" ${!v || v.includes(x.key) ? 'checked' : ''}>${kind === 'statuses' ? `<span class="st-pill" data-st="${esc(x.key)}">${esc(x.label)}</span>` : esc(x.label)}</label>
+        <button class="link small wsf-only" data-act="wsf-only" data-kind="${kind}" data-key="${esc(x.key)}" title="Show only this one">only</button></div>`).join('')}
+      <div class="pick-all"><button class="link small" data-act="wsf-all" data-kind="${kind}" data-on="1">All</button><button class="link small" data-act="wsf-all" data-kind="${kind}" data-on="0">None</button></div>
+    </div></div>`;
+}
+function wsFilterBar(d) {
+  const f = S.wsf; const o = wsOpts(d);
+  WS_PICKS.forEach(([k]) => { // another week: drop picks that are not in it any more
+    if (!f[k] || !f[k].length) return;
+    const keys = o[k].map((x) => x.key); const kept = f[k].filter((x) => keys.includes(x));
+    f[k] = !kept.length || kept.length === keys.length ? null : kept;
+  });
+  const n = { overdue: d.tasks.filter((t) => t.overdue).length, week: d.tasks.filter((t) => t.in_week).length, nodue: d.tasks.filter((t) => !t.due_date).length };
+  return `<div class="ws-filter" id="ws-filter" data-ui="wsfilter">
+    <input type="search" class="wsf-q" data-wsf="q" value="${esc(f.q)}" placeholder="Filter: task, project, No., tag…" aria-label="Filter tasks" autocomplete="off">
+    ${wsPick('projects', d)}${wsPick('statuses', d)}
+    <div class="segctl wsf-flags" role="group" aria-label="Show">${WS_FLAGS.map(([k, l]) => `<button class="${f.flag === k ? 'on' : ''}" data-act="wsf-flag" data-key="${k}">${l}${k ? ` <span class="wsf-n">${n[k]}</span>` : ''}</button>`).join('')}</div>
+    <span class="wsf-count muted small" id="ws-count"></span>
+    <button class="link small" data-act="wsf-clear" id="wsf-clear" ${wsFilterOn() ? '' : 'hidden'}>Clear filter</button>
+  </div>`;
+}
+function renderWsTable() { // only the table + counts, so typing in the filter keeps focus
+  const d = S.weekSum; const area = $('#ws-table-area'); if (!d || !area) return;
+  const rows = wsFiltered(d); const on = wsFilterOn();
+  area.innerHTML = rows.length ? weekTable({ ...d, tasks: rows })
+    : '<div class="empty">No tasks match this filter. <button class="link" data-act="wsf-clear">Clear filter</button></div>';
+  $('#ws-count').textContent = on ? `Showing ${rows.length} of ${d.tasks.length}` : `${d.tasks.length} task${d.tasks.length === 1 ? '' : 's'}`;
+  $('#wsf-clear').hidden = !on;
+  document.querySelectorAll('#ws-filter [data-act="wsf-flag"]').forEach((b) => b.classList.toggle('on', b.dataset.key === S.wsf.flag));
+  document.querySelectorAll('#ws-filter .wsf-pick').forEach((p) => { // button text + ticks follow S.wsf (tiles / Clear change it too)
+    const k = p.dataset.wsfKind; const v = S.wsf[k];
+    $('.wsf-pl', p).textContent = wsPickText(k, d); $('[data-act="ui-menu"]', p).classList.toggle('on', !!v);
+    p.querySelectorAll('input[data-wsf-pick]').forEach((c) => { c.checked = !v || v.includes(c.value); });
+  });
+  const q = $('#ws-filter [data-wsf="q"]'); if (q && q.value !== S.wsf.q) q.value = S.wsf.q;
+  document.querySelectorAll('#main .kpis [data-wsf-tile]').forEach((k) => {
+    const [kind, val] = k.dataset.wsfTile.split(':');
+    const st = S.wsf.statuses;
+    k.classList.toggle('picked', kind === 'flag' ? S.wsf.flag === val : kind === 'status' ? !!st && st.length === 1 && st[0] === val : !on);
+  });
+  const copy = $('[data-act="week-copy"]'); if (copy) copy.textContent = on ? '📋 Copy filtered for manager' : '📋 Copy for manager';
+  paint(area);
+}
+
 function weekSummary(d) {
   const T = d.totals;
   const sel = new Set(d.statuses);
-  const tile = (cls, n, label, title) => `<div class="kpi ${cls} ${n ? '' : 'zero'}" title="${esc(title || '')}"><b>${n}</b><span>${label}</span></div>`;
+  const tile = (cls, n, label, title, wsf) => `<div class="kpi ${cls} ${n ? '' : 'zero'} wsf-tile" data-act="wsf-tile" data-wsf-tile="${wsf}" title="${esc(title || '')} (click to filter the table)"><b>${n}</b><span>${label}</span></div>`;
   return `
     <div class="h2-row"><h2>Week summary · ${esc(rangeLabel(d.start, d.end))}${d.sites ? ` · ${esc(sitesLabel(d))}` : ''}</h2>
       <button class="btn sm primary" data-act="week-copy" title="Plain-text summary you can paste into chat or email">📋 Copy for manager</button></div>
@@ -662,13 +760,13 @@ function weekSummary(d) {
       <a class="link small" href="#/settings">More in Settings…</a>
     </section>
     <section class="kpis" data-ui="wskpis">
-      ${tile('k-total', T.total, 'To handle', 'Tasks matching the rules above, for this week')}
-      ${tile('k-over', T.overdue, 'Overdue', 'Open and past the due date')}
-      ${tile('k-week', T.due_in_week, 'Due this week')}
-      ${tile('', T.no_due, 'No due date')}
-      ${Object.entries(T.by_status).filter(([, n]) => n).map(([k, n]) => `<div class="kpi" data-st="${esc(k)}"><b>${n}</b><span>${esc(stLabel(k))}</span></div>`).join('')}
+      ${tile('k-total', T.total, 'To handle', 'Tasks matching the rules above, for this week', 'all:')}
+      ${tile('k-over', T.overdue, 'Overdue', 'Open and past the due date', 'flag:overdue')}
+      ${tile('k-week', T.due_in_week, 'Due this week', 'Due between the first and last day of this week', 'flag:week')}
+      ${tile('', T.no_due, 'No due date', 'Tasks without a due date', 'flag:nodue')}
+      ${Object.entries(T.by_status).filter(([, n]) => n).map(([k, n]) => `<div class="kpi wsf-tile" data-st="${esc(k)}" data-act="wsf-tile" data-wsf-tile="status:${esc(k)}" title="Click to filter the table"><b>${n}</b><span>${esc(stLabel(k))}</span></div>`).join('')}
     </section>
-    ${d.tasks.length ? `<div data-ui="wstable"><h2>Tasks this week</h2>${weekTable(d)}</div>`
+    ${d.tasks.length ? `<div data-ui="wstable"><h2>Tasks this week</h2>${wsFilterBar(d)}<div id="ws-table-area"></div></div>`
     : `<div class="empty big">Nothing to report for this week. ${d.statuses.length || d.overdue_rule ? '' : 'Pick at least one status above.'}</div>`}`;
 }
 
@@ -695,6 +793,7 @@ async function renderCalendar() {
   S.weekSum = sum;
   const byDay = {};
   cal.tasks.forEach((t) => { (byDay[t.due_date] = byDay[t.due_date] || []).push(t); });
+  (cal.planned || []).forEach((g) => { (byDay[g.due_date] = byDay[g.due_date] || []).push({ ...g, planned: true }); });
   const MAX = 4;
   const days = [];
   for (let d = g0; d <= g1; d = addDays(d, 1)) days.push(d);
@@ -705,7 +804,9 @@ async function renderCalendar() {
     const cls = [pd.getMonth() !== month && C.mode !== 'week' ? 'other' : '', d === today ? 'today' : '',
       C.mode !== 'week' && d >= wk0 && d <= wk1 ? 'selwk' : '', d < today ? 'past' : ''].join(' ');
     const label = C.mode === 'week' ? fmtDay(d, { weekday: 'short', day: 'numeric' }) : pd.getDate();
-    return `<div class="cal-day ${cls}">
+    const nice = fmtDay(d, { weekday: 'short', day: 'numeric', month: 'short' });
+    return `<div class="cal-day ${cls}" data-act="cal-add" data-date="${d}">
+      <button class="cal-add" data-act="cal-add" data-date="${d}" title="Add tasks due ${esc(nice)}" aria-label="Add tasks due ${esc(nice)}">＋</button>
       <button class="cal-dn" data-act="cal-pick" data-date="${d}" title="Show the week of ${esc(fmtDay(d, { day: 'numeric', month: 'short' }))} in the summary">${esc(label)}</button>
       <div class="cal-list" data-date="${d}">${shown.map((t) => calChip(t, today, C.mode === 'week')).join('')}</div>
       ${ts.length > shown.length ? `<button class="link small cal-more" data-act="cal-week" data-date="${d}">+${ts.length - shown.length} more</button>` : ''}
@@ -713,7 +814,7 @@ async function renderCalendar() {
   }).join('');
   $('#main').innerHTML = `
     <header class="page-h"><div><h1>Calendar</h1>
-      <div class="sub">Open tasks by due date${cal.show_closed ? ' (closed shown too)' : ''}. Drag a task to another day to change its due date.</div></div>
+      <div class="sub">Open tasks by due date${cal.show_closed ? ' (closed shown too)' : ''}. Drag a task to another day to change its due date. Click a day (or ＋) to add tasks due that day.</div></div>
       <div class="actions">${uiBtn()}</div></header>
     <div class="cal-tools">
       <div class="ui-pick site-pick" data-ui="sitepick">
@@ -736,8 +837,23 @@ async function renderCalendar() {
     <div class="cal ${C.mode === 'week' ? 'week' : 'month'}" id="cal" data-ui="cal">
       ${dayNames(ws).map((n) => `<div class="cal-hd">${n}</div>`).join('')}${cells}</div>
     ${weekSummary(sum)}`;
+  const wf = $('#ws-filter');
+  if (wf) {
+    // redraw only on a real change: the search box also fires "change" when it loses focus, and redrawing then
+    // would replace the button you are clicking (e.g. "Clear filter") before the click lands
+    const set = (e) => {
+      const pk = e.target.dataset.wsfPick;
+      if (pk) { // a tick box: read every box in that list (safe when both "input" and "change" fire)
+        const all = [...e.target.closest('.ui-menu').querySelectorAll('input[data-wsf-pick]')]; const on = all.filter((c) => c.checked).map((c) => c.value);
+        S.wsf[pk] = on.length === all.length ? null : on; renderWsTable(); return;
+      }
+      const k = e.target.dataset.wsf; if (!k || S.wsf[k] === e.target.value) return; S.wsf[k] = e.target.value; renderWsTable();
+    };
+    wf.addEventListener('input', set); wf.addEventListener('change', set);
+  }
+  renderWsTable();
   if (window.Sortable) document.querySelectorAll('#cal .cal-list').forEach((el) => window.Sortable.create(el, {
-    group: 'cal', sort: false, animation: 140, delay: 150, delayOnTouchOnly: true, ghostClass: 'drag-ghost',
+    group: 'cal', sort: false, animation: 140, delay: 150, delayOnTouchOnly: true, ghostClass: 'drag-ghost', filter: '.planned', preventOnFilter: false,
     onEnd: async (evt) => {
       if (evt.to === evt.from) return;
       const d = evt.to.dataset.date;
@@ -755,8 +871,9 @@ const ROW_PARTS = [['where', 'Site › project under each task'], ['tags', 'Tags
 const UI_PARTS = {
   dashboard: [['quickadd', 'Quick add button'], ['kpis', 'Summary tiles'], ['workload', 'Workload by site'], ['sites', 'Site cards']],
   calendar: [['sitepick', 'Site focus picker'], ['cal', 'Calendar'], ['wsrules', 'Week summary: counting rules'], ['wskpis', 'Week summary: numbers'],
-    ['wstable', 'Week summary: task table']],
+    ['wsfilter', 'Week summary: table filter'], ['wstable', 'Week summary: task table']],
   group: [['tools', 'Grouping controls'], ...ROW_PARTS],
+  repeat: [['help', 'How it works box'], ['list', 'Repeating task list']],
   site: [['info', 'Site info (contact, access…)'], ['summary', 'Summary tiles'], ['projects', 'Projects'], ['closed', 'Closed projects'], ['notes', 'Site notes']],
   project: [['details', 'Project details'], ['kpis', 'Summary tiles'], ['add', 'Add-task box'], ['tools', 'Board / list tools'], ['tasks', 'Board / list'],
     ['notes', 'Project notes'], ROW_PARTS[1], ROW_PARTS[2]],
@@ -871,6 +988,113 @@ async function renderGroup() {
       || `<div class="empty big">No ${G.closed ? '' : 'open '}tasks.</div>`}</div>`;
 }
 
+/* ------------------------------------------------------------------ repeating tasks */
+// A rule makes the next task by itself `lead_days` before it's due (server side), e.g. a monthly report.
+const UNITS = [['day', 'day(s)'], ['week', 'week(s)'], ['month', 'month(s)'], ['year', 'year(s)']];
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+function repeatText(r) {
+  const n = +r.every || 1; const d = parseISO(r.first_due);
+  const unit = { day: 'day', week: 'week', month: 'month', year: 'year' }[r.unit];
+  const head = n === 1 ? `Every ${unit}` : `Every ${n} ${unit}s`;
+  if (r.unit === 'week') return `${head} on ${WEEKDAYS[d.getDay()]}`;
+  if (r.unit === 'month') return `${head} on day ${d.getDate()}`;
+  if (r.unit === 'year') return `${head} on ${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}`;
+  return head;
+}
+function nextDates(r, from, count) { // same maths as the server: months keep the first due date's day
+  const out = []; let d = from || r.first_due; const anchor = +r.first_due.slice(8, 10);
+  while (out.length < count) {
+    if (r.end_date && d > r.end_date) break;
+    out.push(d);
+    if (r.unit === 'day' || r.unit === 'week') d = addDays(d, (+r.every || 1) * (r.unit === 'week' ? 7 : 1));
+    else {
+      const x = parseISO(d); const mo = x.getMonth() + (+r.every || 1) * (r.unit === 'year' ? 12 : 1);
+      const y = x.getFullYear() + Math.floor(mo / 12); const m = ((mo % 12) + 12) % 12;
+      d = isoOf(new Date(y, m, Math.min(anchor, new Date(y, m + 1, 0).getDate())));
+    }
+  }
+  return out;
+}
+const fillTokens = (title, iso) => {
+  const d = parseISO(iso); const t = new Date(d); t.setDate(t.getDate() + 3 - ((t.getDay() + 6) % 7));
+  const w1 = new Date(t.getFullYear(), 0, 4); const wk = 1 + Math.round(((t - w1) / 864e5 - 3 + ((w1.getDay() + 6) % 7)) / 7);
+  return title.replace(/\{month\}/g, d.toLocaleDateString('en', { month: 'short' })).replace(/\{year\}/g, iso.slice(0, 4))
+    .replace(/\{date\}/g, iso).replace(/\{week\}/g, 'W' + String(wk).padStart(2, '0'));
+};
+
+function openRepeatForm(rule, prefill) {
+  const r = rule || { title: '', project_id: null, priority: 'med', tags: '', template_id: null, every: 1, unit: 'month', first_due: addDays(todayISO(), 7), lead_days: 7, end_date: null, ...(prefill || {}) };
+  const tpls = (S.tree.templates || []);
+  modal(rule ? 'Edit repeating task' : 'New repeating task', `
+    <label>Title <input name="title" maxlength="300" required value="${esc(r.title)}" placeholder="Monthly SIEM health check report ({month})"></label>
+    <p class="hint rp-tokens">Optional placeholders: <code>{month}</code> → Jan · <code>{week}</code> → W03 · <code>{date}</code> → 2027-01-19 · <code>{year}</code> → 2027</p>
+    <div class="rp-grid">
+      <label class="wide">Project <select name="project_id" required>${qaProjectOptions(r.project_id)}</select></label>
+      <label>Priority <select name="priority">${opts(PRIOS, r.priority)}</select></label>
+      <label>Checklist <select name="template_id"><option value="">None</option>${tpls.map((t) => `<option value="${t.id}" ${+r.template_id === t.id ? 'selected' : ''}>${esc(t.name)} (${t.count})</option>`).join('')}</select></label>
+      <label class="wide">Tags <input name="tags" value="${esc(r.tags || '')}" placeholder="report, monthly"></label>
+    </div>
+    <fieldset class="rp-when"><legend>When</legend>
+      <div class="rp-row">Repeat every <input name="every" type="number" min="1" max="99" value="${esc(r.every)}" class="rp-num" aria-label="Every">
+        <select name="unit" aria-label="Unit">${opts(UNITS, r.unit)}</select></div>
+      <div class="rp-row"><label>First due date <input name="first_due" type="date" required value="${esc(r.first_due)}"></label>
+        <label>Ends (optional) <input name="end_date" type="date" value="${esc(r.end_date || '')}"></label></div>
+      <div class="rp-row">Create each task <input name="lead_days" type="number" min="0" max="90" value="${esc(r.lead_days)}" class="rp-num" aria-label="Days before"> day(s) before it's due</div>
+    </fieldset>
+    <div class="rp-preview" aria-live="polite"></div>`,
+  async (f) => {
+    const body = { title: f.title.trim(), project_id: +f.project_id, priority: f.priority, tags: f.tags.trim(), template_id: f.template_id ? +f.template_id : null,
+      every: +f.every, unit: f.unit, first_due: f.first_due, lead_days: +f.lead_days, end_date: f.end_date || null };
+    if (!body.title) { toast('Title required', true); throw new Error('title'); }
+    let res;
+    if (rule) res = await api('PATCH', `/recurring/${rule.id}`, body);
+    else res = await api('POST', '/recurring', prefill && prefill.from_task_id ? { ...body, from_task_id: prefill.from_task_id } : body);
+    toast(`${rule ? 'Saved' : 'Repeating task created'}${res && res.created ? ` · ${res.created} task${res.created === 1 ? '' : 's'} created now` : ''}`);
+    await refresh({ drawer: true }); // the open task panel shows its new 🔁 line
+  }, rule ? 'Save' : 'Create');
+  const f = $('#modal form'); f.classList.add('rp-card-form');
+  const preview = () => {
+    const v = Object.fromEntries(new FormData(f).entries());
+    if (!v.first_due || !(+v.every >= 1)) { $('.rp-preview', f).innerHTML = ''; return; }
+    const rr = { ...v, every: +v.every, end_date: v.end_date || null };
+    const from = rule && rule.next_due ? rule.next_due : v.first_due;
+    const ds = nextDates(rr, rule && rule.first_due === v.first_due && rule.unit === v.unit && +rule.every === +v.every ? from : v.first_due, 4);
+    const lead = +v.lead_days || 0;
+    $('.rp-preview', f).innerHTML = ds.length ? `<b>${esc(repeatText(rr))}</b> · each task appears ${lead ? `${lead} day${lead === 1 ? '' : 's'} before` : 'on'} its due date
+      <ul>${ds.map((d) => `<li><span class="rp-d">${esc(fmtDate(d))}</span> ${esc(fillTokens(v.title || 'Task', d))} <span class="muted small">appears ${esc(fmtDate(addDays(d, -lead)))}</span></li>`).join('')}</ul>`
+      : '<span class="muted">Ends before the first due date.</span>';
+  };
+  f.addEventListener('input', preview); f.addEventListener('change', preview); preview();
+}
+
+async function renderRepeat() {
+  const rules = await api('GET', '/recurring');
+  const today = todayISO();
+  $('#main').innerHTML = `
+    <header class="page-h"><div><h1>Repeating tasks</h1>
+      <div class="sub">${rules.filter((r) => r.active).length} active · TaskDude creates each task by itself, ahead of its due date</div></div>
+      <div class="actions">${uiBtn()}<button class="btn primary" data-act="repeat-new">＋ New repeating task</button></div></header>
+    <section class="card rp-help" data-ui="help"><b>How it works:</b> set it once (for example <i>Monthly SIEM health check report ({month})</i>, every month,
+      created 7 days before). The task shows up on your board and dashboard 7 days before it's due, even if last month's one is still open.
+      Upcoming ones show as dashed tasks on the Calendar. Tip: open any task and press <b>🔁 Make repeating</b>.</section>
+    <div class="rp-list" data-ui="list">${rules.map((r) => {
+      const state = !r.active ? '<span class="rp-badge off">Paused</span>' : r.ended ? '<span class="rp-badge off">Ended</span>' : '';
+      const appears = addDays(r.next_due, -r.lead_days);
+      return `<div class="rp-item ${r.active && !r.ended ? '' : 'off'}">
+        <div class="rp-main"><div class="rp-title">🔁 ${esc(r.title)} ${state}</div>
+          <div class="where">${esc(r.site_name || '?')} › ${esc(r.project_name || 'project deleted')}${r.project_no ? ` <span class="pno">${esc(r.project_no)}</span>` : ''}${r.tags ? ` · ${tagList(r.tags).map((x) => `<span class="tag">${esc(x)}</span>`).join('')}` : ''}</div></div>
+        <div class="rp-sched"><b>${esc(repeatText(r))}</b><span class="muted small">created ${r.lead_days ? `${r.lead_days} day${r.lead_days === 1 ? '' : 's'} before` : 'on the day'}${r.end_date ? ` · until ${esc(fmtDate(r.end_date))}` : ''}</span></div>
+        <div class="rp-next">${r.active && !r.ended ? `<b>Next: ${esc(fmtDate(r.next_due))}</b><span class="muted small">${esc(fillTokens(r.title, r.next_due))} · appears ${appears <= today ? 'today' : esc(fmtDate(appears))}</span>` : '<span class="muted">No next task</span>'}</div>
+        <div class="rp-count"><b>${r.created_count}</b><span class="muted small">created${r.open_count ? ` · ${r.open_count} open` : ''}</span></div>
+        <div class="rp-acts">
+          <button class="btn sm" data-act="repeat-edit" data-id="${r.id}">Edit</button>
+          <button class="btn sm ghost" data-act="repeat-toggle" data-id="${r.id}" data-on="${r.active ? 0 : 1}">${r.active ? 'Pause' : 'Resume'}</button>
+          ${r.active && !r.ended ? `<button class="btn sm ghost" data-act="repeat-now" data-id="${r.id}" title="Create the ${esc(fmtDate(r.next_due))} task right now">Create next now</button>` : ''}
+          <button class="btn sm ghost danger" data-act="repeat-del" data-id="${r.id}">Delete</button></div>
+      </div>`;
+    }).join('') || '<div class="empty big">No repeating tasks yet. Create one, or open a task and press 🔁 Make repeating.</div>'}</div>`;
+}
+
 /* ------------------------------------------------------------------ settings */
 async function renderSettings() {
   const [sts, tpls] = await Promise.all([api('GET', '/statuses'), api('GET', '/templates')]);
@@ -981,6 +1205,12 @@ async function renderDrawer(id) {
       <label>Due <input type="date" value="${esc(t.due_date || '')}" data-change="field" data-kind="tasks" data-id="${id}" data-field="due_date"></label>
       <label class="wide">Tags <input value="${esc(t.tags)}" placeholder="fortinet, faz, cab" data-change="field" data-kind="tasks" data-id="${id}" data-field="tags"></label>
     </div>
+    ${(() => {
+      const rr = t.recur_id && ((S.tree && S.tree.recurring) || []).find((x) => x.id === t.recur_id);
+      return rr ? `<div class="rp-inline">🔁 <span><b>${esc(repeatText(rr))}</b>${rr.active ? ` · next ${esc(fmtDate(rr.next_due))}` : ' · paused'}</span>
+          <button class="link small" data-act="repeat-edit" data-id="${rr.id}">Edit repeat</button></div>`
+        : `<div class="rp-inline none"><button class="btn sm ghost" data-act="repeat-from-task" data-id="${id}" title="Create this task again on a schedule">🔁 Make repeating</button></div>`;
+    })()}
     <h3>Subtasks <span class="muted">${subDone}/${t.subtasks.length}</span></h3>
     <div class="subs">${t.subtasks.map((st) => `
       <div class="sub ${st.done ? 'done' : ''}">
@@ -1012,6 +1242,7 @@ async function renderMain() {
     if (r.page === 'dashboard') await renderDashboard();
     else if (r.page === 'calendar') await renderCalendar();
     else if (r.page === 'group') await renderGroup();
+    else if (r.page === 'repeat') await renderRepeat();
     else if (VIEWS[r.page]) await renderView(r.page);
     else if (r.page === 'site') await renderSite(r.id);
     else if (r.page === 'project') await renderProject(r.id);
@@ -1107,8 +1338,8 @@ function modal(title, bodyHtml, onSubmit, submitLabel = 'Create', danger = false
     try { await onSubmit(data); closeModal(); } catch (_) { /* toast already shown */ }
   });
   setTimeout(() => {
-    if (m.contains(document.activeElement)) return; // the caller already focused a field
-    const i = $('input, select', m); if (i) i.focus(); else $('button[type=submit]', m).focus();
+    if (m.classList.contains('hidden') || m.contains(document.activeElement)) return; // closed already (Esc) / caller focused a field
+    const i = $('input, select', m) || $('button[type=submit]', m); if (i) i.focus();
   }, 30);
 }
 function showText(title, text) {
@@ -1126,25 +1357,33 @@ function qaProjectOptions(selected) {
     return ps.length ? `<optgroup label="${esc(s.name)}">${ps.map((p) => `<option value="${p.id}" ${+selected === p.id ? 'selected' : ''}>${esc(p.name)}${p.project_no ? ` · ${esc(p.project_no)}` : ''}</option>`).join('')}</optgroup>` : '';
   }).join('');
 }
-const qaRow = (pid, title = '') => `<div class="qk-row">
+const qaRow = (pid, title = '', due = '') => `<div class="qk-row">
     <input class="qk-title" maxlength="300" placeholder="Task title" aria-label="Task title" value="${esc(title)}" autocomplete="off">
     <select class="qk-proj" aria-label="Project">${qaProjectOptions(pid)}</select>
-    <input class="qk-due" type="date" aria-label="Due date (optional)" title="Due date (optional)">
+    <input class="qk-due" type="date" aria-label="Due date (optional)" title="Due date (optional)" value="${esc(due)}">
     <button type="button" class="icon qk-del" data-act="qk-del" title="Remove this row" aria-label="Remove this row">×</button>
   </div>`;
 
-function openQuickAdd() {
+function openQuickAdd(opt = {}) { // opt.due: from the calendar, every row starts with that due date
   if (!S.tree) return;
   const all = (S.tree.sites || []).flatMap((s) => s.projects.filter((p) => p.status !== 'done'));
   if (!all.length) { toast('Create a site and a project first', true); return; }
+  // from the calendar: prefer a project in the sites the calendar is showing
+  const inCal = opt.due && S.cal && S.cal.off ? (S.tree.sites || []).filter((s) => !S.cal.off.has(s.id)).flatMap((s) => s.projects.filter((p) => p.status !== 'done')) : [];
+  const pool = inCal.length ? inCal : all;
   let last = null;
   try { last = +localStorage.getItem('td_qa_project'); } catch (_) { /* ignore */ }
-  const pid0 = all.some((p) => p.id === last) ? last : all[0].id;
-  modal('Quick add tasks', `
+  const pid0 = pool.some((p) => p.id === last) ? last : pool[0].id;
+  const due0 = opt.due || '';
+  const dayTxt = due0 ? fmtDay(due0, { weekday: 'long', day: 'numeric', month: 'long' }) : '';
+  modal(due0 ? `Add tasks due ${dayTxt}` : 'Quick add tasks', `
     <p class="hint qk-hint">One task per row. <b>Enter</b> = new row · paste several lines = several tasks · <b>Ctrl+Enter</b> = save.
       New tasks start as <b>${esc(stLabel((STATUS_META.find((x) => x.grp === 'me') || STATUS_META[0] || {}).key))}</b>.</p>
-    <label class="qk-all">Project for all rows <select class="qk-allproj"><option value="">Choose to set every row…</option>${qaProjectOptions(null)}</select></label>
-    <div class="qk-rows">${qaRow(pid0)}</div>
+    <div class="qk-alls">
+      <label class="qk-all">Project for all rows <select class="qk-allproj"><option value="">Choose to set every row…</option>${qaProjectOptions(null)}</select></label>
+      <label class="qk-all">Due for all rows <input type="date" class="qk-alldue" value="${esc(due0)}" title="Sets the due date on every row"></label>
+    </div>
+    <div class="qk-rows">${qaRow(pid0, '', due0)}</div>
     <button type="button" class="link small qk-addrow" data-act="qk-add">＋ Add row</button>`,
   async () => {
     const tasks = [...document.querySelectorAll('#modal .qk-row')].map((r) => ({
@@ -1168,20 +1407,26 @@ function openQuickAdd() {
   const addRow = (after, title = '') => {
     if (rows.children.length >= QA_MAX) { toast(`Up to ${QA_MAX} tasks at a time`, true); return null; }
     const pid = after ? $('.qk-proj', after).value : pid0;
-    const tmp = document.createElement('div'); tmp.innerHTML = qaRow(pid, title);
+    const due = after ? $('.qk-due', after).value : $('.qk-alldue', f).value; // new row copies the row above
+    const tmp = document.createElement('div'); tmp.innerHTML = qaRow(pid, title, due);
     const row = tmp.firstElementChild;
     if (after) after.after(row); else rows.append(row);
     return row;
   };
   f.qaAdd = () => { const r = addRow(rows.lastElementChild); if (r) $('.qk-title', r).focus(); count(); };
   f.qaDel = (row) => {
-    if (rows.children.length === 1) { $('.qk-title', row).value = ''; $('.qk-due', row).value = ''; $('.qk-title', row).focus(); } else {
+    if (rows.children.length === 1) { $('.qk-title', row).value = ''; $('.qk-due', row).value = $('.qk-alldue', f).value; $('.qk-title', row).focus(); } else {
       const prev = row.previousElementSibling || row.nextElementSibling; row.remove(); $('.qk-title', prev).focus();
     }
     count();
   };
   f.addEventListener('input', count);
   f.addEventListener('change', (e) => {
+    if (e.target.classList.contains('qk-alldue')) {
+      rows.querySelectorAll('.qk-due').forEach((i) => { i.value = e.target.value; });
+      toast(e.target.value ? `Due ${fmtDay(e.target.value, { weekday: 'short', day: 'numeric', month: 'short' })} on every row` : 'Due date cleared on every row');
+      return;
+    }
     if (!e.target.classList.contains('qk-allproj') || !e.target.value) return;
     rows.querySelectorAll('.qk-proj').forEach((s) => { s.value = e.target.value; });
     toast('Project set on every row');
@@ -1267,8 +1512,36 @@ const ACTIONS = {
   'view-img': (el) => showImage(el.dataset.src, el.dataset.name),
   nav: (el) => setHash(el.dataset.href),
   'quick-tasks': () => openQuickAdd(),
+  'wsf-flag': (el) => { S.wsf.flag = el.dataset.key; renderWsTable(); },
+  'wsf-tile': (el) => {
+    const [kind, val] = el.dataset.wsfTile.split(':'); const st = S.wsf.statuses;
+    if (kind === 'all') S.wsf = WSF0();
+    else if (kind === 'flag') S.wsf.flag = S.wsf.flag === val ? '' : val;
+    else if (kind === 'status') S.wsf.statuses = st && st.length === 1 && st[0] === val ? null : [val];
+    renderWsTable();
+    const tbl = $('[data-ui="wstable"]'); if (tbl && el.dataset.wsfTile !== 'all:') tbl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  },
+  'wsf-only': (el) => { S.wsf[el.dataset.kind] = [el.dataset.key]; renderWsTable(); },
+  'wsf-all': (el) => { S.wsf[el.dataset.kind] = el.dataset.on === '1' ? null : []; renderWsTable(); },
+  'wsf-clear': () => { S.wsf = WSF0(); renderWsTable(); },
+
+  'repeat-new': () => openRepeatForm(null),
+  'repeat-edit': async (el) => { const r = await api('GET', `/recurring/${el.dataset.id}`); openRepeatForm(r); },
+  'repeat-toggle': async (el) => { await api('PATCH', `/recurring/${el.dataset.id}`, { active: el.dataset.on === '1' }); toast(el.dataset.on === '1' ? 'Resumed' : 'Paused'); await refresh({ drawer: true }); },
+  'repeat-now': async (el) => { const r = await api('POST', `/recurring/${el.dataset.id}/run-next`); toast(r.id ? `Created the ${fmtDate(r.due_date)} task` : 'That task already exists'); await refresh({ drawer: true }); },
+  'repeat-del': (el) => askConfirm('Delete this repeating rule? Tasks it already created stay.', async () => { await api('DELETE', `/recurring/${el.dataset.id}`); toast('Repeating rule deleted'); await refresh({ drawer: true }); }),
+  'repeat-from-task': async (el) => {
+    const t = await api('GET', `/tasks/${el.dataset.id}`);
+    const base = t.due_date || todayISO();
+    const first = nextDates({ every: 1, unit: 'month', first_due: base }, base, 2)[1];
+    openRepeatForm(null, { title: t.title, project_id: t.project_id, priority: t.priority, tags: t.tags, first_due: first, from_task_id: t.id });
+  },
   'ui-menu': (el) => {
     const m = el.parentElement.querySelector('.ui-menu'); const open = m.hidden;
+    if (open) document.querySelectorAll('.ui-menu:not([hidden])').forEach((x) => {
+      x.hidden = true; const b = x.parentElement.querySelector('[data-act="ui-menu"]'); if (b) b.setAttribute('aria-expanded', 'false');
+      if (x.closest('.site-pick')) S.cal.menu = false;
+    });
     m.hidden = !open; el.setAttribute('aria-expanded', String(open));
     if (el.dataset.menu === 'sites') S.cal.menu = open; // keep the site list open while you tick sites
   },
@@ -1296,6 +1569,7 @@ const ACTIONS = {
   },
   'cal-mode': (el) => { S.cal.mode = el.dataset.mode; try { localStorage.setItem('td_cal_mode', S.cal.mode); } catch (_) { /* ignore */ } renderMain(); },
   'cal-pick': (el) => { S.cal.anchor = el.dataset.date; renderMain(); },
+  'cal-add': (el) => openQuickAdd({ due: el.dataset.date }),
   'cal-week': (el) => { S.cal.anchor = el.dataset.date; S.cal.mode = 'week'; renderMain(); },
   'week-st': async (el) => {
     const cur = new Set((S.tree.settings || {}).week_statuses || []);
@@ -1306,7 +1580,7 @@ const ACTIONS = {
   'week-over': async () => { await api('PATCH', '/settings', { week_overdue: !(S.tree.settings || {}).week_overdue }); await refresh(); },
   'week-copy': () => {
     if (!S.weekSum) return;
-    const r = weekReport(S.weekSum);
+    const r = weekReport(wsView(S.weekSum));
     S.report = r;
     const m = $('#modal');
     m.innerHTML = `<div class="modal-card wide report-card"><h3>Copy for manager</h3>
