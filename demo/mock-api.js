@@ -10,6 +10,7 @@
   const today = () => localISO(new Date());
   const addDays = (iso, n) => { const d = new Date(iso.slice(0, 10) + 'T00:00:00'); d.setDate(d.getDate() + n); return localISO(d) + iso.slice(10); };
   const shift = Math.round((new Date(today() + 'T00:00:00') - new Date(D.snapshot_date + 'T00:00:00')) / 864e5);
+  D.tasks.forEach((t) => { if (!('recur_id' in t)) t.recur_id = null; });
   for (const t of ['sites', 'projects', 'tasks', 'subtasks', 'notes']) {
     for (const r of D[t]) for (const k of ['created_at', 'updated_at', 'done_at', 'start_date', 'due_date']) if (r[k]) r[k] = addDays(r[k], shift);
   }
@@ -17,6 +18,25 @@
   // keep in sync with DEFAULT_SETTINGS in app/main.py
   D.settings = { default_project_view: 'board', due_soon_days: 7, dashboard_mode: 'simple', board_layout: 'grid', dash_collapsed: [], theme: 'system', accent: 'teal',
     week_start: 'mon', week_statuses: ['new', 'todo', 'pending'], week_overdue: true, week_scope: 'any', calendar_show_closed: false, ui_hidden: [], ...D.settings };
+
+  /* ---- repeating tasks (mirror of /api/recurring): a rule creates its next task `lead_days` before it's due */
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const dim = (y, m) => new Date(y, m + 1, 0).getDate();
+  function advance(r, iso) { // next occurrence after `iso`, anchored on the first due date's day
+    if (r.unit === 'day' || r.unit === 'week') return addDays(iso, r.every * (r.unit === 'week' ? 7 : 1));
+    const d = new Date(iso + 'T00:00:00'); const anchor = +r.first_due.slice(8, 10);
+    const months = d.getMonth() + r.every * (r.unit === 'year' ? 12 : 1);
+    const y = d.getFullYear() + Math.floor(months / 12); const m = ((months % 12) + 12) % 12;
+    return localISO(new Date(y, m, Math.min(anchor, dim(y, m))));
+  }
+  function isoWeek(iso) {
+    const d = new Date(iso + 'T00:00:00'); d.setDate(d.getDate() + 3 - ((d.getDay() + 6) % 7));
+    const w1 = new Date(d.getFullYear(), 0, 4);
+    return 1 + Math.round(((d - w1) / 864e5 - 3 + ((w1.getDay() + 6) % 7)) / 7);
+  }
+  const fillTitle = (title, iso) => title.replace(/\{month\}/g, MONTHS[+iso.slice(5, 7) - 1]).replace(/\{year\}/g, iso.slice(0, 4))
+    .replace(/\{date\}/g, iso).replace(/\{week\}/g, 'W' + String(isoWeek(iso)).padStart(2, '0'));
+  D.recurring = [];
 
   const nowTs = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
   const nextId = (t) => D[t].reduce((m, r) => Math.max(m, r.id), 0) + 1;
@@ -145,7 +165,7 @@
     const only = siteSet(siteRaw);
     const tasks = D.tasks.filter((t) => t.due_date && t.due_date >= start && t.due_date <= end && !siteOf(t).archived && (show || isOpen(t))
       && (!only || only.has(siteOf(t).id)));
-    return { tasks: tasks.map(enrich).sort(cmpCal), today: today(), show_closed: show };
+    return { tasks: tasks.map(enrich).sort(cmpCal), today: today(), show_closed: show, planned: planned(start, end, only) };
   }
 
   function weekSummary(start, siteRaw) {
@@ -180,6 +200,63 @@
       sites: only ? D.sites.filter((x) => only.has(x.id) && !x.archived).sort(bySite).map((x) => ({ id: x.id, name: x.name })) : null };
   }
 
+  function nextAfter(r, last) { // first occurrence that is after `last` (or the first due date itself)
+    let d = r.first_due; let guard = 0;
+    while (last && d <= last && guard++ < 5000) d = advance(r, d);
+    return d;
+  }
+  function createOccurrence(r, due) {
+    if (D.tasks.some((t) => t.recur_id === r.id && t.due_date === due)) return null; // already there
+    if (!D.projects.some((p) => p.id === r.project_id)) return null;
+    const status = (sts().find((x) => x.grp === 'me') || sts()[0]).key;
+    const col = D.tasks.filter((t) => t.project_id === r.project_id && t.status === status).map((t) => t.position);
+    const tid = insert('tasks', { project_id: r.project_id, title: fillTitle(r.title, due), status, priority: r.priority, due_date: due,
+      tags: r.tags, position: col.length ? Math.min(...col) - 1 : 0, updated_at: nowTs(), done_at: null, recur_id: r.id });
+    const tpl = r.template_id ? D.templates.find((x) => x.id === r.template_id) : null;
+    (tpl ? tpl.subtasks : []).forEach((x, j) => D.subtasks.push({ id: nextId('subtasks'), task_id: tid, title: x, done: 0, position: j }));
+    r.created_count += 1; r.last_due = due;
+    return tid;
+  }
+  function runRepeats() { // create every task whose "appear" day has come; after a long gap only the latest missed one
+    const t0 = today(); let made = 0;
+    D.recurring.filter((r) => r.active).forEach((r) => {
+      const due = []; let guard = 0;
+      while ((!r.end_date || r.next_due <= r.end_date) && addDays(r.next_due, -r.lead_days) <= t0 && guard++ < 400) { due.push(r.next_due); r.next_due = advance(r, r.next_due); }
+      const past = due.filter((d) => d < t0);
+      [...past.slice(-1), ...due.filter((d) => d >= t0)].forEach((d) => { if (createOccurrence(r, d)) made += 1; });
+    });
+    return made;
+  }
+  function planned(start, end, only) { // occurrences not created yet, for the calendar
+    const out = [];
+    D.recurring.filter((r) => r.active).forEach((r) => {
+      const p = D.projects.find((x) => x.id === r.project_id); if (!p) return;
+      const s = D.sites.find((x) => x.id === p.site_id); if (!s || s.archived || (only && !only.has(s.id))) return;
+      let d = r.next_due; let guard = 0;
+      while (d <= end && (!r.end_date || d <= r.end_date) && guard++ < 400) {
+        if (d >= start) out.push({ rule_id: r.id, title: fillTitle(r.title, d), due_date: d, appears: addDays(d, -r.lead_days), priority: r.priority,
+          project_id: p.id, project_name: p.name, project_no: p.project_no, site_id: s.id, site_name: s.name });
+        d = advance(r, d);
+      }
+    });
+    return out.sort((a, b) => a.due_date.localeCompare(b.due_date));
+  }
+  function checkRule(b, partial) {
+    const has = (k) => !partial || k in b;
+    if (has('title') && !String(b.title || '').trim()) err('title required');
+    if (has('project_id') && !D.projects.some((p) => p.id === b.project_id)) err('project not found');
+    if (has('every') && !(Number.isInteger(b.every) && b.every >= 1 && b.every <= 99)) err('every must be 1-99');
+    if (has('unit') && !['day', 'week', 'month', 'year'].includes(b.unit)) err('unit must be day, week, month or year');
+    if (has('first_due') && !isoOk(b.first_due)) err('first due date required');
+    if ('lead_days' in b && !(Number.isInteger(b.lead_days) && b.lead_days >= 0 && b.lead_days <= 90)) err('create-before must be 0-90 days');
+    if (b.end_date && !isoOk(b.end_date)) err('bad end date');
+    if ('priority' in b && !PO.hasOwnProperty(b.priority)) err('bad priority');
+    if (b.template_id && !D.templates.some((x) => x.id === b.template_id)) err('unknown template');
+  }
+  const ruleOut = (r) => { const p = D.projects.find((x) => x.id === r.project_id) || {}; const s = D.sites.find((x) => x.id === p.site_id) || {};
+    return { ...r, project_name: p.name, project_no: p.project_no, site_id: s.id, site_name: s.name,
+      ended: !!(r.end_date && r.next_due > r.end_date), open_count: D.tasks.filter((t) => t.recur_id === r.id && isOpen(t)).length }; };
+
   function route(method, path, body) {
     const [p, qs] = path.split('?');
     const params = new URLSearchParams(qs || '');
@@ -189,11 +266,49 @@
 
     if (res === 'me') return { ok: true, auth: false };
     if (res === 'login' || res === 'logout') return { ok: true };
+    if (res === 'recurring') {
+      if (method === 'GET' && !id) { runRepeats(); return D.recurring.map(ruleOut).sort((a, b) => a.next_due.localeCompare(b.next_due) || a.id - b.id); }
+      if (method === 'POST' && !id) {
+        const { from_task_id: fromTask, ...b } = body;
+        b.every = b.every === undefined ? 1 : +b.every; b.lead_days = b.lead_days === undefined ? 7 : +b.lead_days; b.template_id = b.template_id ? +b.template_id : null;
+        checkRule(b, false);
+        const r = { title: b.title.trim(), project_id: b.project_id, priority: b.priority || 'med', tags: b.tags || '', template_id: b.template_id,
+          every: b.every, unit: b.unit, first_due: b.first_due, lead_days: b.lead_days, end_date: b.end_date || null, active: 1, created_count: 0, last_due: null };
+        if (fromTask) { const t = byId('tasks', +fromTask); t.recur_id = nextId('recurring'); r.last_due = t.due_date || null; r.created_count = 1; }
+        r.next_due = nextAfter(r, r.last_due);
+        const rid = insert('recurring', r);
+        const made = runRepeats();
+        return { id: rid, created: made };
+      }
+      const r = byId('recurring', id);
+      if (method === 'POST' && sub === 'run-next') { // create the next one now, whatever the lead time
+        const due = r.next_due; r.next_due = advance(r, due);
+        return { id: createOccurrence(r, due), due_date: due };
+      }
+      if (method === 'PATCH') {
+        if ('every' in body) body.every = +body.every; if ('lead_days' in body) body.lead_days = +body.lead_days;
+        if ('template_id' in body) body.template_id = body.template_id ? +body.template_id : null;
+        checkRule(body, true);
+        if ('title' in body) body.title = body.title.trim();
+        if ('active' in body) body.active = body.active ? 1 : 0;
+        if ('end_date' in body && !body.end_date) body.end_date = null;
+        Object.assign(r, body);
+        if (['first_due', 'every', 'unit'].some((k) => k in body)) r.next_due = nextAfter(r, r.last_due);
+        return { ok: true, created: runRepeats() };
+      }
+      if (method === 'DELETE') { // tasks already created stay, just unlinked
+        D.tasks.filter((t) => t.recur_id === id).forEach((t) => { t.recur_id = null; });
+        D.recurring = D.recurring.filter((x) => x.id !== id); return { ok: true };
+      }
+      return ruleOut(r);
+    }
     if (res === 'tree') {
+      runRepeats();
       const counts = Object.fromEntries(Object.entries(VIEWS).map(([k, f]) => [k, D.tasks.filter(f).length]));
       const sites = D.sites.filter((s) => !s.archived).sort(bySite)
         .map((s) => ({ ...s, projects: D.projects.filter((x) => x.site_id === s.id).map(projStats).sort((a, b) => (a.status === 'done') - (b.status === 'done') || byName(a, b)) }));
       return { sites, counts, statuses: sts(), settings: D.settings, version: D.version,
+        recurring: D.recurring.map((r) => ({ id: r.id, title: r.title, every: r.every, unit: r.unit, first_due: r.first_due, next_due: r.next_due, lead_days: r.lead_days, active: r.active })),
         templates: D.templates.slice().sort((a, b) => a.position - b.position || a.id - b.id).map((t) => ({ id: t.id, name: t.name, count: t.subtasks.length })) };
     }
     if (res === 'dashboard') return dashboard(params.get('site_id') ? +params.get('site_id') : null);
@@ -396,6 +511,22 @@
     const id = ++fileSeq; FILES.set(id, URL.createObjectURL(file));
     return { id, name: file.name, size: file.size, mime: file.type };
   };
+
+  // demo: two example rules (the seeded "Monthly SIEM health check report (Dec)" becomes part of a monthly rule)
+  (function seedRepeats() {
+    const rep = D.tasks.find((t) => /Monthly SIEM health check report \(/.test(t.title) && t.due_date && isOpen(t));
+    if (rep) {
+      const tpl = D.templates.find((x) => /report|health/i.test(x.name));
+      route('POST', '/recurring', { title: 'Monthly SIEM health check report ({month})', project_id: rep.project_id, priority: 'low', tags: 'report',
+        every: 1, unit: 'month', first_due: rep.due_date, lead_days: 7, template_id: tpl ? tpl.id : null, from_task_id: rep.id });
+    }
+    const lab = D.projects.find((p) => /lab/i.test(p.name));
+    if (lab) {
+      const mon = (() => { const d = new Date(today() + 'T00:00:00'); d.setDate(d.getDate() + ((8 - d.getDay()) % 7 || 7)); return localISO(d); })();
+      route('POST', '/recurring', { title: 'Check backups + snapshots ({week})', project_id: lab.id, priority: 'med', tags: 'backup',
+        every: 1, unit: 'week', first_due: mon, lead_days: 2 });
+    }
+  })();
 
   window.TD_MOCK = async function (method, path, body) {
     await new Promise((r) => setTimeout(r, 30));

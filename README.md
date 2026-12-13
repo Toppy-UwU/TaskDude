@@ -13,6 +13,7 @@ Keep every customer, project and task in one place, see your workload at a glanc
 - **Organized the way you work:** Site (customer) → Project (with project no.) → Task → Subtask. Notes, screenshots and links can go on any level.
 - **Dashboard:** what's on you vs waiting on others, per site and project, plus overdue and next tasks.
 - **Quick add:** dump many tasks at once from the Dashboard (or press `q`), each with its own project.
+- **Repeating tasks:** monthly reports, weekly checks... set it once, the next task shows up on its own before it's due.
 - **Kanban board per project:** drag cards to change status.
 - **Calendar + week summary:** tasks by due date, and a "how much work this week" report you can copy for your manager.
 - **Group by:** see all tasks grouped by site, project, status or tag.
@@ -49,10 +50,13 @@ Or build the **offline demo** (one HTML file, data resets on reload): `python de
 
 - **Dashboard** (home page): **Simple** mode (default) shows per project how many tasks are **On me** vs **Waiting on others**, plus a done bar, overdue and the next task. **Detailed** mode shows every status. Switch at the top right of the dashboard or in Settings.
   - **Reorder sites** by dragging ⋮⋮ on a site card (the sidebar follows). **Minimize** a site (▾/▸) to a compact `project | on me | waiting` list; Expand all / Minimize all. Saved on the server.
-- **Quick add tasks** (button on the Dashboard, or press `q` anywhere): type as many tasks as you want, one per row, and pick a **project for each row** (or set one for all rows). `Enter` adds a row, pasting several lines makes several tasks (bullets like `-`, `*`, `1.` are removed), an optional due date per row, `Ctrl+Enter` saves. All rows are saved together or not at all.
-- **Calendar** (sidebar → Calendar): open tasks on their due date, Month or Week view. Drag a task to another day to change its due date. Click a day to pick which week the summary below shows.
+- **Quick add tasks** (button on the Dashboard, or press `q` anywhere): type as many tasks as you want, one per row, and pick a **project for each row** (or set one for all rows). `Enter` adds a row, pasting several lines makes several tasks (bullets like `-`, `*`, `1.` are removed), an optional due date per row (or **Due for all rows**), `Ctrl+Enter` saves. All rows are saved together or not at all.
+- **Repeating tasks** (sidebar → ↻ Repeating, or **🔁 Make repeating** on any task): repeat every N days / weeks / months / years from a first due date, optional end date. Each task is created **N days before it's due** (default 7), so a monthly report shows up a week ahead. Titles can use `{month}`, `{year}`, `{week}`, `{date}` (e.g. `Monthly report ({month})` → `Monthly report (Jan)`), and a checklist template fills the subtasks. A month rule on the 31st uses the last day of shorter months. Pause / resume, **Create next now**, edit, delete (tasks already created stay). Repeating tasks show 🔁, and the next ones appear as dashed "planned" chips on the calendar. Missed while the app was off? Only the latest one is created, not a pile.
+- **Calendar** (sidebar → Calendar): open tasks on their due date, Month or Week view. Drag a task to another day to change its due date. Click the day number to pick which week the summary below shows.
+  - **Add tasks on a day**: click an empty spot in a day (or its **＋**). Quick add opens with that due date on every row.
   - **Sites: All ▾** picks which sites the calendar and week summary include (tick / untick, All, None, Only one site). Remembered per browser.
   - **Week summary** for reporting to your manager: how many tasks you have to handle that week, by status, plus overdue, due this week and no due date, and a table **| Site | Project | No. | Task | Status |**. **📋 Copy for manager** copies it as a real table (pastes as a grid into Outlook, Teams or Word) or as plain `|` text.
+  - **Filter the "Tasks this week" table**: text (task, project, No., tag, site), **Project** and **Status** tick-box lists (pick several, "only", All / None), and All / Overdue / Due this week / No due date. The summary tiles are quick filters too. **Copy for manager** then copies just what you filtered, with a `Filter:` line.
   - **What counts is customizable**: toggle statuses on/off right on the page (default: New, To do, Pending), add every **overdue** open task (on by default), and choose which due dates count (any / this week only / this week or none). Week start (Mon/Sun) and showing closed tasks are in Settings.
 - **Summary on every site and project page**: On me / Waiting / Due soon / Overdue / Done, for just that site or project
 - **Kanban board** per project (each card/row has a ▸ ☑ dropdown to tick or add subtasks inline): drag cards between status columns to change status, or up/down to reorder. Works with touch too (long-press to drag). Pick the visible columns with **Columns ▾**. Layout: **Grid** (columns wrap onto new rows, default) or **Row** (one row, scroll sideways). Switch between Board and List per project.
@@ -72,7 +76,7 @@ Or build the **offline demo** (one HTML file, data resets on reload): `python de
 - Search across tasks, subtasks, tags, project numbers and notes
 - Shortcuts: `/` search · `q` quick add tasks · `n` new task (on a project page) · `Esc` close · `Ctrl+Enter` save note
 
-Upgrading? The DB migrates itself on start: adds `project_no`, the `statuses` / `templates` / `settings` tables with defaults, and renames the v1 statuses `doing` → `in_progress` and `waiting` → `pending`.
+Upgrading? The DB migrates itself on start: adds the `recurring` table and `tasks.recur_id`, `project_no`, the `statuses` / `templates` / `settings` tables with defaults, and renames the v1 statuses `doing` → `in_progress` and `waiting` → `pending`.
 
 Third-party code, vendored in `app/static/vendor/` (no CDN): SortableJS 1.15.7 (MIT), Nunito variable font via Fontsource 5.3.0 (SIL OFL 1.1).
 
@@ -156,6 +160,7 @@ All under `/api`, JSON, cookie auth, and writes need the `X-TaskDude: 1` header.
 `GET /calendar?start=YYYY-MM-DD&end=YYYY-MM-DD[&site_ids=1,3]` (max 62 days) · `GET /week-summary[?start=YYYY-MM-DD][&site_ids=1,3]` (any day; snaps to the week start; `site_ids=` empty = no sites, absent = all)
 `GET /tasks[?closed=1]` (all open tasks, or all tasks, on active sites)
 `POST /tasks/bulk` `{"tasks": [{"title", "project_id", "due_date"?, ...}]}` (1-100, all or nothing)
+`GET|POST /recurring` · `GET|PATCH|DELETE /recurring/{id}` · `POST /recurring/{id}/run-next` (rule: `title, project_id, every, unit (day|week|month|year), first_due, lead_days, end_date?, priority?, tags?, template_id?`; POST also takes `from_task_id`). `/tree` returns `recurring`, `/calendar` returns `planned`.
 `POST|GET|PATCH|DELETE /sites[/id]`, `/projects[/id]` (POST accepts `template`), `/tasks[/id]`, `/subtasks[/id]`, `/notes[/id]`
 `GET /projects/{id}/export.md` · `GET /export.json`
 

@@ -50,7 +50,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     position    INTEGER NOT NULL DEFAULT 0,
     created_at  TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
-    done_at     TEXT
+    done_at     TEXT,
+    recur_id    INTEGER REFERENCES recurring(id) ON DELETE SET NULL  -- made by this repeating rule
 );
 
 CREATE TABLE IF NOT EXISTS subtasks (
@@ -103,6 +104,27 @@ CREATE TABLE IF NOT EXISTS files (
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Repeating tasks: each rule creates its next task `lead_days` before it is due (see run_repeats in main.py).
+-- Month / year rules keep the day of first_due (31st -> last day of shorter months).
+CREATE TABLE IF NOT EXISTS recurring (
+    id             INTEGER PRIMARY KEY,
+    project_id     INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    title          TEXT NOT NULL,                  -- may hold {month} {year} {date} {week}
+    priority       TEXT NOT NULL DEFAULT 'med',
+    tags           TEXT NOT NULL DEFAULT '',
+    template_id    INTEGER REFERENCES templates(id) ON DELETE SET NULL,
+    every          INTEGER NOT NULL DEFAULT 1 CHECK (every BETWEEN 1 AND 99),
+    unit           TEXT NOT NULL CHECK (unit IN ('day', 'week', 'month', 'year')),
+    first_due      TEXT NOT NULL,
+    lead_days      INTEGER NOT NULL DEFAULT 7 CHECK (lead_days BETWEEN 0 AND 90),
+    end_date       TEXT,
+    next_due       TEXT NOT NULL,                  -- due date of the next task not created yet
+    last_due       TEXT,                           -- due date of the last task created
+    created_count  INTEGER NOT NULL DEFAULT 0,
+    active         INTEGER NOT NULL DEFAULT 1,
+    created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key    TEXT PRIMARY KEY,
     value  TEXT NOT NULL      -- JSON
@@ -116,6 +138,7 @@ CREATE INDEX IF NOT EXISTS ix_notes_site ON notes(site_id);
 CREATE INDEX IF NOT EXISTS ix_notes_project ON notes(project_id);
 CREATE INDEX IF NOT EXISTS ix_notes_task ON notes(task_id);
 CREATE INDEX IF NOT EXISTS ix_notes_subtask ON notes(subtask_id);
+CREATE INDEX IF NOT EXISTS ix_recurring_project ON recurring(project_id);
 """
 
 
@@ -169,6 +192,9 @@ def migrate(conn: sqlite3.Connection) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(projects)")}
     if "project_no" not in cols:
         conn.execute("ALTER TABLE projects ADD COLUMN project_no TEXT NOT NULL DEFAULT ''")
+    if "recur_id" not in {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}:
+        conn.execute("ALTER TABLE tasks ADD COLUMN recur_id INTEGER REFERENCES recurring(id) ON DELETE SET NULL")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_tasks_recur ON tasks(recur_id, due_date)")
     # v1 status names -> v2
     conn.execute("UPDATE tasks SET status = 'in_progress' WHERE status = 'doing'")
     conn.execute("UPDATE tasks SET status = 'pending' WHERE status = 'waiting'")
